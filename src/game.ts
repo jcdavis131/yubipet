@@ -323,6 +323,15 @@ export function petSound(type:'victory'|'alarm'|'forge'|'purr'|'meow'|'boop'|'sw
       o.start(); o.stop(c.currentTime+0.16); return;
     }
     if (type==='horn'){
+      // user hates fart-like horn — disabled unless explicit fart requested
+      // play gentle boop instead
+      const o=c.createOscillator(); const g=c.createGain(); o.connect(g); g.connect(c.destination);
+      o.type='sine'; o.frequency.setValueAtTime(520,c.currentTime); o.frequency.linearRampToValueAtTime(680,c.currentTime+0.12);
+      g.gain.setValueAtTime(0.18,c.currentTime); g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.22);
+      o.start(); o.stop(c.currentTime+0.22); return;
+    }
+    if ((type as any)==='fart'){
+      // only for explicit fart noise request
       const o=c.createOscillator(); const g=c.createGain(); o.connect(g); g.connect(c.destination);
       o.type='sawtooth'; o.frequency.setValueAtTime(120,c.currentTime); o.frequency.linearRampToValueAtTime(200,c.currentTime+0.12); o.frequency.linearRampToValueAtTime(90,c.currentTime+0.6);
       g.gain.setValueAtTime(0.28,c.currentTime); g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.7);
@@ -354,7 +363,7 @@ export function petSound(type:'victory'|'alarm'|'forge'|'purr'|'meow'|'boop'|'sw
     }
   }catch{}
 }
-export const raidHorn = () => petSound('horn');
+export const raidHorn = () => petSound('boop'); // horn=fart disabled per user, use boop
 
 // Victory parchment 1080x1350
 export function generateVictoryCard(state: GameState): HTMLCanvasElement {
