@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1"/>
+<meta name="theme-color" content="#0A2342"/>
+<meta name="description" content="YubiPet — your YubiKey is a pet. Feed it security. Tamagotchi that keeps you safe: real WebAuthn setup, connect to GitHub/Google/Apple, cute, offline."/>
+<title>YubiPet — Your YubiKey Tamagotchi 🐾</title>
+<meta property="og:title" content="YubiPet — Your YubiKey Tamagotchi"/>
+<meta property="og:description" content="Your YubiKey is a pet. Feed it security. Keep her alive by doing real security setup — real WebAuthn, not fake. Cute, offline, no tracking."/>
+<meta property="og:url" content="https://who-e.com"/>
+<link rel="manifest" href="/manifest.json"/>
+<link rel="icon" href="/icons/icon-192.svg"/>
+<link rel="apple-touch-icon" href="/icons/icon-192.png"/>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>tailwind.config={theme:{extend:{colors:{okOrange:'#E69F00',okSky:'#56B4E9',okGreen:'#009E73',okYellow:'#F0E442',okBlue:'#0072B2',okVerm:'#D55E00',okPink:'#CC79A7',fjord:'#0A2342',parchment:'#FFFEF7',ember:'#A33A00'}}}}</script>
+<style>
+:root{--safe-top:env(safe-area-inset-top);--safe-bottom:env(safe-area-inset-bottom);--ok-orange:#E69F00;--ok-sky:#56B4E9;--ok-green:#009E73;--ok-yellow:#F0E442;--ok-blue:#0072B2;--ok-verm:#D55E00;--ok-pink:#CC79A7;}
+html{font-size:18px;line-height:1.65;-webkit-text-size-adjust:100%;}
+body{font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto; background:linear-gradient(180deg,#FFFEF7 0%,#E8F4F8 40%,#D6EAF2 100%); color:#111110; padding-top:var(--safe-top); padding-bottom:calc(56px + var(--safe-bottom)); -webkit-font-smoothing:antialiased; overflow-x:hidden}
+*:focus-visible{outline:3px solid var(--ok-blue); outline-offset:2px; border-radius:6px;}
+.btn{ display:inline-flex; align-items:center; justify-content:center; gap:.5rem; min-height:48px; padding:.75rem 1.25rem; border-radius:14px; font-weight:800; letter-spacing:.02em; transition:transform .12s, box-shadow .12s, background .12s; user-select:none; -webkit-tap-highlight-color:transparent; text-transform:uppercase; font-size:14px; }
+.btn:active{ transform:scale(.97); }
+.btn-primary{ background:var(--ok-verm); color:white; box-shadow:0 6px 0 #6D2200, 0 8px 18px rgba(211,94,0,.28); border:2px solid #111110 }
+.btn-primary:hover{ transform:translateY(-1px); box-shadow:0 7px 0 #6D2200, 0 12px 22px rgba(211,94,0,.32); }
+.btn-ghost{ background:#FFFEF7; border:2px solid #111110; box-shadow:3px 3px 0 #111110; }
+.badge{display:inline-flex; align-items:center; gap:.35rem; padding:.25rem .6rem; border-radius:999px; font-size:.78rem; font-weight:800; letter-spacing:.03em; border:1.5px solid #111110}
+.card{ background:#FFFEF7; border-radius:20px; box-shadow:4px 6px 0 #111110, 0 8px 24px rgba(0,0,0,.08); border:2px solid #111110; position:relative; overflow:hidden }
+.card::after{content:''; position:absolute; top:0; left:0; right:0; height:4px; background:repeating-linear-gradient(90deg,#E69F00 0 16px,#56B4E9 16px 32px,#009E73 32px 48px,#D55E00 48px 64px); opacity:.9}
+.level-ring{ width:58px; height:58px; border-radius:50%; display:grid; place-items:center; font-weight:900; border:3px solid #111110; box-shadow:2px 2px 0 #111110 }
+.progress-track{ height:12px; background:#111110; border-radius:999px; overflow:hidden; border:2px solid #111110 }
+.progress-fill{ height:100%; background:linear-gradient(90deg,var(--ok-verm),var(--ok-orange)); transition:width .6s cubic-bezier(.22,1,.36,1); }
+.risk-track{ height:14px; background:repeating-linear-gradient(90deg,#111110 0 2px,transparent 2px 8px), #FFE0D0; border-radius:999px; border:2px solid #111110; overflow:hidden; position:relative }
+.risk-fill{ height:100%; background:linear-gradient(90deg,#E69F00,#D55E00,#8B0000); transition:width .9s ease; }
+.shimmer{ position:relative; overflow:hidden; }
+.shimmer::after{ content:''; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255,255,255,.6), transparent); transform:translateX(-100%); animation:shimmer 2.2s infinite; }
+@keyframes shimmer{ 100%{transform:translateX(100%)} }
+.safe-bottom{ padding-bottom:calc(16px + var(--safe-bottom)); }
+.bottom-nav{ position:fixed; left:0; right:0; bottom:0; height:calc(56px + var(--safe-bottom)); background:rgba(255,254,247,.96); backdrop-filter:blur(16px); border-top:3px solid #111110; display:flex; align-items:center; justify-content:space-around; z-index:50; padding-bottom:var(--safe-bottom); }
+.bottom-nav button{ flex:1; height:56px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; font-size:10px; font-weight:900; letter-spacing:.06em; color:#6B7280; text-transform:uppercase }
+.bottom-nav button.active{ color:#A33A00; background:#FFF0D6; }
+.tama-device{ background:#F5E6C8; border:3px solid #111110; border-radius:36px; box-shadow:6px 10px 0 #111110, 0 12px 32px rgba(0,0,0,.14); padding:18px 18px 14px; position:relative; }
+.tama-lcd{ background:#C8D8B8; background: radial-gradient(96% 88% at 50% 38%, #D9E8C9 0%, #AFC29A 100%); border:3px solid #111110; border-radius:22px; box-shadow: inset 2px 4px 0 rgba(0,0,0,.18), inset -2px -2px 0 rgba(255,255,255,.35); position:relative; overflow:hidden; }
+.tama-btn{ width:54px; height:54px; border-radius:50%; border:3px solid #111110; box-shadow:2px 4px 0 #111110, inset 1px 2px 0 rgba(255,255,255,.6); font-weight:900; font-size:11px; display:grid; place-items:center; transition: transform .08s; background:#FFFEF7; }
+.tama-btn:active{ transform:translateY(2px); box-shadow:1px 2px 0 #111110; }
+@keyframes bob{ 0%,100%{transform:translateY(0)} 50%{transform:translateY(-2px)} }
+@keyframes shake{ 0%,100%{transform:translateX(0)} 15%{transform:translateX(-6px)} 30%{transform:translateX(5px)} 45%{transform:translateX(-4px)} 60%{transform:translateX(4px)} 75%{transform:translateX(-2px)} }
+.shake{ animation: shake .4s cubic-bezier(.36,.07,.19,.97) both; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="/src/main.ts"></script>
+<script>
+if ('serviceWorker' in navigator){ window.addEventListener('load', ()=>{ navigator.serviceWorker.register('/service-worker.js').catch(()=>{}); }); }
+</script>
+</body>
+</html>
