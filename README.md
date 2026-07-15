@@ -6,9 +6,9 @@ Tiny kitten lives inside your YubiKey (5.5g apartment). Sleeps when unplugged, w
 
 Live: **https://who-e.com** — PWA offline, real WebAuthn, 4-min game.
 
-> Solo personal project, no connection to employer, built with public/free-tier only
+> Solo personal project, no connection to Yubico/employer, built public/free-tier only — https://who-e.com
 
-## Play — 5 Rituals (real setup)
+## Yubico docs — proper maintenance per Yubico
 
 1. **Wake** (100 XP) — Probe WebAuthn support, platform auth, conditional mediation. Tap egg = shake.
 2. **Feed Claw** (150) — PIN inside YubiKey never leaves. Set via Yubico Authenticator.

@@ -1,118 +1,150 @@
-import { yubiPetSVG, petTalks, HATS, fireConfetti, fireTreats, pawSwatAnim } from './sprite';
-import type { Hat, Mood } from './sprite';
-import { isWebAuthnSupported, detectPlatformAuthenticator, detectConditionalMediation, registerCredential, authenticateWithCredential, getStored, clearStored, raiderQuips } from './webauthn';
-import { loadState, saveState, addXP, completeLevel, generateVictoryCard, exportJSON, importJSON, loadAccounts, saveAccounts, GameState, petSound, addRisk, addMess, setHat, addTreats, AccountItem } from './game';
+// YubiPet v6 — end-to-end UI per Yubico docs, maintains YubiKey connections properly
+// Solo personal project, no connection to Yubico/employer, public/free-tier only — https://who-e.com
+// Yubico refs: https://developers.yubico.com/WebAuthn/ , https://support.yubico.com/hc/en-us/articles/360016615919 , https://docs.yubico.com/ , WebAuthn Readiness Checklist
+
+import { yubiPetSVG, yubipetWordmark, fireConfetti, fireTreats, HATS, petTalks as spriteTalks } from './sprite';
+import type { Mood, Hat } from './sprite';
+import {
+  isWebAuthnSupported, getPlatformInfo, registerCredential, authenticateWithCredential,
+  getVault, saveVault, clearVault, petTalks as yubiTalks, raiderQuips
+} from './webauthn';
+import type { YubiPetCred } from './webauthn';
+import {
+  loadState, saveState, loadAccounts, saveAccounts,
+  addXP, completeLevel, addTreats, feedPet, cleanMess, battleWon, revive,
+  exportJSON, importJSON, generateVictoryCard, petSound, raidHorn,
+  GameState, AccountItem, setHat
+} from './game';
 
 let state: GameState = loadState();
 let accounts: AccountItem[] = loadAccounts();
+let vault: YubiPetCred[] = getVault();
 let tab: 'home'|'vault'|'guide'|'share' = 'home';
-let dialogIdx = 0;
+let nickname = 'My YubiKey';
+let talkIndex = Math.floor(Math.random()*spriteTalks.length);
+let info: Awaited<ReturnType<typeof getPlatformInfo>> | null = null;
+let probeDone = false;
 
-function el(html:string): HTMLElement { const d=document.createElement('div'); d.innerHTML=html.trim(); return d.firstElementChild as HTMLElement; }
-
-function currentMood(): Mood {
-  if (state.mess > 65) return 'judgmental';
-  if (state.completed.length>=5) return 'purr';
-  if (state.completed.length>=4) return 'battle';
-  if (state.completed.includes(3)) return 'happy';
-  if (state.risk>70) return 'alert';
-  return (state.petMood as Mood) || 'idle';
+function shortId(b64:string): string { return b64.slice(0,10)+'…'+b64.slice(-6); }
+function fmtDate(ts:number): string { const d=new Date(ts); return d.toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}); }
+function fmtAgo(ts:number): string {
+  const s=Math.floor((Date.now()-ts)/1000);
+  if (s<60) return 'now';
+  if (s<3600) return Math.floor(s/60)+'m ago';
+  if (s<86400) return Math.floor(s/3600)+'h ago';
+  return Math.floor(s/86400)+'d ago';
 }
-function petDialog(): string { return petTalks[dialogIdx % petTalks.length]; }
+function currentMood(): Mood {
+  if (state.ghost) return 'ghost';
+  if (state.mess>=62 || state.health<24) return 'judgmental';
+  if (state.happy>80 && state.hunger<26) return 'purr';
+  if (state.happy>72) return 'happy';
+  if (state.hunger>74) return 'sleepy';
+  if (state.petMood) return state.petMood as Mood;
+  return 'idle';
+}
+function nextTalk(): string {
+  const all = [...spriteTalks, ...yubiTalks];
+  return all[talkIndex % all.length];
+}
+function el(id:string): HTMLElement | null { return document.getElementById(id); }
 
-function header(): string {
+function headerHTML(): string {
   const pct = Math.min(100, (state.xp % 120)/120*100);
   const mood = currentMood();
-  const nextLine = petDialog();
-  const riskColor = state.risk < 20 ? '#009E73' : state.risk < 50 ? '#E69F00' : '#D55E00';
   return `
-  <header class="sticky top-0 z-30 bg-[#FFFEF7]/92 backdrop-blur-xl border-b-[3px] border-[#111110]">
-    <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#E69F00] via-[#0A2342] to-[#D55E00]"></div>
-    <div class="max-w-[760px] mx-auto px-5 pt-[calc(12px+env(safe-area-inset-top))] pb-3 flex items-center gap-3">
+  <header class="sticky top-0 z-40 bg-[#FFFEF7]/92 backdrop-blur-xl border-b-[3.2px] border-ink">
+    <div class="absolute top-0 left-0 right-0 h-[4px] bg-gradient-to-r from-[#E69F00] via-[#0A2342] to-[#D55E00]"></div>
+    <div class="max-w-[760px] mx-auto px-5 pt-[calc(12px+var(--safe-top))] pb-3 flex items-center gap-3">
       <div class="shrink-0 relative">
-        <div class="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-[#009E73] border-2 border-[#111110] animate-pulse" title="YubiPet lives"></div>
+        <div class="absolute -top-1 -right-1 w-[12px] h-[12px] rounded-full ${state.ghost?'bg-[#6B7280]':'bg-[#009E73]'} border-[2.2px] border-ink ${state.ghost?'':'animate-pulse'}" title="${state.ghost?'ghost':'alive'}"></div>
         ${yubiPetSVG(mood, 66, state.hat)}
       </div>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="font-black text-[18px] tracking-[.14em]">YUBIPET</span>
-          <span class="badge bg-[#0A2342] text-white">🐾 LVL ${state.level} • ${state.xp} XP</span>
-          <span class="badge bg-[#F0E442] text-black">🎣 ${state.treats} fish</span>
-          ${state.completed.length>=3? `<span class="badge bg-[#009E73] text-white">ᛟ PET AWAKE</span>`: `<span class="badge bg-gray-200 text-black">💤 NAPPING IN YUBIKEY</span>`}
-          ${state.mess>30? `<span class="badge bg-[#D55E00] text-white">💩 MESS ${Math.round(state.mess)}%</span>` : ''}
+          <div class="scale-[0.92] origin-left">${yubipetWordmark(108)}</div>
+          <span class="badge bg-[#0A2342] text-white">🐾 LVL ${state.level} • ${state.xp} XP • ${state.honor} ᛟ</span>
+          <span class="badge ${state.ghost?'bg-gray-300 text-black':'bg-[#F0E442] text-black'}">${state.ghost?'👻 GHOST':'❄️ '+state.streak+' winters'}</span>
+          <span class="badge bg-[#FFFEF7] text-[#0A2342]">🐟 ${state.treats} treats • 🛡️ ${state.credentialCount} keys</span>
+          ${state.completed.length>=5?`<span class="badge bg-[#009E73] text-white">👑 9 LIVES</span>`:`<span class="badge ${state.ghost?'bg-[#D55E00] text-white':'bg-gray-100 text-black'}">${state.ghost?'💀 NEGLECTED':'😼 ALIVE'}</span>`}
         </div>
-        <div class="mt-2 space-y-1.5">
-          <div class="flex items-center gap-2"><span class="text-[10px] font-black tracking-widest">NEXT HAT</span><div class="progress-track flex-1"><div class="progress-fill" style="width:${pct}%"></div></div><span class="text-[11px] font-bold">${120 - (state.xp%120)} XP → 🎩</span></div>
-          <div class="flex items-center gap-2"><span class="text-[10px] font-black tracking-widest" style="color:${riskColor}">RISK</span><div class="risk-track flex-1"><div class="risk-fill" style="width:${state.risk}%; background:${riskColor}"></div></div><span class="text-[10px] font-black">${Math.round(state.risk)}% ${state.risk>60?'⚠️':'🛡️'}</span></div>
+        <div class="mt-2 space-y-[6px]">
+          <div class="flex items-center gap-2"><span class="text-[10px] font-black tracking-widest min-w-[84px]">NEXT HAT</span><div class="progress-track flex-1"><div class="progress-fill" style="width:${pct}%"></div></div><span class="text-[11px] font-bold">${120-(state.xp%120)} XP → 🎩</span></div>
+          <div class="flex items-center gap-2"><span class="text-[10px] font-black tracking-widest text-[#D55E00] min-w-[84px]">RISK / MESS</span><div class="pillage-track flex-1"><div class="pillage-fill" style="width:${Math.min(100,Math.max(state.risk, state.mess))}%"></div></div><span class="text-[10px] font-black">${Math.round(state.risk)}% RISK • ${Math.round(state.mess)}% MESS ${state.mess>60?'💩':''}</span></div>
         </div>
-        <div class="mt-2 bg-[#111110] text-[#F0E442] text-[11px] font-bold px-3 py-1.5 rounded-[12px] rounded-bl-[4px] inline-flex items-center gap-2 max-w-[92%]">
-          <span class="shrink-0">😼</span><span class="leading-[1.3]">${nextLine}</span>
-          <button id="btn-dialog" class="ml-1 text-[10px] bg-[#F0E442] text-black px-2 py-0.5 rounded-full font-black">↻</button>
-        </div>
+        <div class="mt-2 pet-dialog"><span>😼</span><span class="leading-[1.32]">${nextTalk()}</span><button id="btn-talk" class="ml-1 text-[10px] bg-[#F0E442] text-black px-2 py-[3px] rounded-full font-black border border-ink">↻</button></div>
       </div>
-      <button id="pet-tap" class="card w-12 h-12 grid place-items-center text-[22px] active:scale-95 transition !p-0 !rounded-[14px] !shadow-[2px_2px_0_#111110]">🐾</button>
+      <button id="kitty-tap" class="card w-12 h-12 grid place-items-center text-[22px] active:scale-95 transition !p-0 !rounded-[14px] !shadow-[2px_2px_0_#111110] hover:rotate-3 shrink-0" aria-label="boop">🐾</button>
+    </div>
+    <div class="bg-[#0A2342] text-[#FFFEF7] text-[11px] font-bold tracking-widest px-5 py-[6px] flex items-center gap-3 overflow-x-auto whitespace-nowrap">
+      <span>📍 60.264N FANA • WHO-E.COM • REAL WEBAUTHN PER YUBICO • LOCAL ONLY •</span>
+      <span class="opacity-80 truncate">${raiderQuips[Math.floor(Math.random()*raiderQuips.length)]}</span>
     </div>
   </header>`;
 }
 
-// Tamagotchi device central widget
-function tamaDevice(): string {
+function tamaDeviceHTML(): string {
   const mood = currentMood();
-  const hunger = state.completed.includes(3) ? 12 : 78;
-  const happy = state.completed.includes(4) ? 86 : state.pawScore>5? 70 : 34;
-  const health = Math.max(0, 100 - state.risk);
-  const mess = state.mess;
+  const showPhished = !state.ghost && (state.mess>=58 || state.health<28);
+  const ghost = state.ghost;
   return `
-  <div class="tama-device">
-    <div class="flex items-center justify-between mb-3">
-      <span class="text-[10px] font-black tracking-[0.18em]">YUBIPET • WHO-E.COM • 60.264N</span>
-      <span class="text-[10px] font-bold bg-[#111110] text-white px-2 py-0.5 rounded-full">${state.completed.length}/5 RITUALS ✓</span>
+  <div class="card p-0 !shadow-[6px_10px_0_#111110] overflow-visible">
+    <div class="tama-device">
+      <div class="speaker mb-2"></div>
+      <div class="tama-lcd p-3 flex flex-col" id="tama-lcd">
+        ${ghost?`<div class="absolute inset-0 z-10 grid place-items-center bg-[#AFC29A]/85"><div class="text-center"><div class="text-[44px]">👻</div><div class="font-black text-[15px]">GHOST PET</div><div class="text-[12px] font-bold opacity-80">Neglected — use CARE to revive, costs 1 life</div><div class="mt-2 text-[11px] font-black">Lives: ${state.lives} • Treats revive?</div></div></div>` : ``}
+        ${showPhished && !ghost?`<div class="absolute inset-0 z-10 grid place-items-center bg-[#D55E00]/86 text-white"><div class="text-center p-3"><div class="text-[30px]">🚨 PHISHED!</div><div class="font-black text-[13px] leading-tight mt-1">Mess 💩 = phishing emails! Pet smells fishy links! Clean with CARE 🛡️!<br/>Risk ${Math.round(state.risk)}% • Mess ${Math.round(state.mess)}%</div></div></div>` : ``}
+        <div class="flex gap-3 relative z-[3]">
+          <div class="shrink-0">${yubiPetSVG(mood, 88, state.hat)}</div>
+          <div class="flex-1 min-w-0">
+            <div class="grid grid-cols-2 gap-[6px]">
+              <div class="meter"><span class="meter-label">🐟 HUN</span><div class="meter-track"><div class="meter-fill bg-[#E69F00]" style="width:${100-state.hunger}%"></div></div></div>
+              <div class="meter"><span class="meter-label">😻 HAP</span><div class="meter-track"><div class="meter-fill bg-[#CC79A7]" style="width:${state.happy}%"></div></div></div>
+              <div class="meter"><span class="meter-label">🛡️ HEA</span><div class="meter-track"><div class="meter-fill bg-[#009E73]" style="width:${state.health}%"></div></div></div>
+              <div class="meter"><span class="meter-label">💩 MES</span><div class="meter-track"><div class="meter-fill bg-[#D55E00]" style="width:${state.mess}%"></div></div></div>
+            </div>
+            <div class="mt-2 text-[11px] font-bold leading-[1.3] bg-black/10 rounded-[10px] px-2 py-[6px] border border-black/10">
+              ${ghost?`👻 Ghost mode — pet left alone. Hunger ${Math.round(state.hunger)}% + mess ${Math.round(state.mess)}% → ghost. Revive costs 1 life (${state.lives} left).`
+               : state.hunger>70?`😴 Hungry — needs SEAL (real create()) to feed. Hunger ${Math.round(state.hunger)}%.`
+               : state.happy<35?`😿 Sad — needs BATTLE (real get()) to play. Happy ${Math.round(state.happy)}%. Last battle ${state.lastBattleAt?fmtAgo(state.lastBattleAt):'never'}.`
+               : `😺 Purring — purr-otection on. Real WebAuthn inside — rpId=${info?.rpId||location.hostname} so evil-login.com fails.`
+              }
+            </div>
+          </div>
+        </div>
+        <div class="mt-3 grid grid-cols-3 gap-2 relative z-[3]">
+          <button id="btn-feed" class="tama-btn bg-[#FFFEF7]"><span>🐟<br/>A FEED</span></button>
+          <button id="btn-play" class="tama-btn bg-[#F0E442]"><span>⚔️<br/>B PLAY</span></button>
+          <button id="btn-care" class="tama-btn bg-[#009E73] text-white"><span>🛡️<br/>C CARE</span></button>
+        </div>
+        <div class="mt-2 flex items-center gap-2 text-[10px] font-black tracking-widest opacity-70 relative z-[3]"><span>SCREW • SPEAKER • LCD #C8D8B8 • 160x144 • PIXEL-GRID</span><span class="ml-auto">ₓ ${state.treats} 🐟 • ${state.lives} ❤️</span></div>
+      </div>
+      <div class="mt-3 flex gap-2 flex-wrap items-center">
+        <span class="badge bg-[#0A2342] text-white">TAMAGOTCHI EGG #F5E6C8</span>
+        <span class="badge bg-white text-black">HUN +0.4/hr • HAP -0.6/hr • POOP 38%/8h</span>
+        <span class="badge ${state.ghost?'bg-[#D55E00] text-white':'bg-[#009E73] text-white'}">${state.ghost?'👻 GHOST':'🛡️ ALIVE'}</span>
+      </div>
     </div>
-    <div class="tama-lcd p-3">
-      <div class="flex justify-between text-[10px] font-black tracking-widest">
-        <span>🐟 H ${hunger}</span><span>😻 ${happy}</span><span>🛡️ ${Math.round(health)}</span><span>💩 ${Math.round(mess)}</span>
-      </div>
-      <div class="mt-1 grid grid-cols-4 gap-1">
-        <div class="h-2 bg-black/20 rounded-full overflow-hidden border border-black/30"><div class="h-full bg-[#E69F00]" style="width:${hunger}%"></div></div>
-        <div class="h-2 bg-black/20 rounded-full overflow-hidden border border-black/30"><div class="h-full bg-[#CC79A7]" style="width:${happy}%"></div></div>
-        <div class="h-2 bg-black/20 rounded-full overflow-hidden border border-black/30"><div class="h-full bg-[#009E73]" style="width:${health}%"></div></div>
-        <div class="h-2 bg-black/20 rounded-full overflow-hidden border border-black/30"><div class="h-full bg-[#8B5A2B]" style="width:${mess}%"></div></div>
-      </div>
-      <div id="pet-lcd-root" class="mt-3 flex flex-col items-center justify-center min-h-[132px] relative">
-        ${yubiPetSVG(mood, 96, state.hat)}
-        ${mess>50? `<div class="absolute bottom-1 right-2 text-[22px] animate-bounce">💩</div>` : ''}
-        ${state.completed.includes(3)? '' : `<div class="absolute top-1 left-2 text-[9px] font-black bg-[#111110] text-white px-2 py-0.5 rounded-full">EGG • TAP TO WAKE</div>`}
-      </div>
-      <div class="mt-2 text-center text-[11px] font-bold tracking-wide">
-        ${state.completed.length>=5? 'Purr — 9 lives safe — Fana longhouse cozy 😸' : state.mess>60? 'Messy! Phish poop everywhere! Clean with CARE! 💩' : 'Tap gold disc to boop pet house 🔔'}
-      </div>
-    </div>
-    <div class="mt-4 flex justify-center gap-6">
-      <button id="tama-feed" class="tama-btn bg-[#FFF7CC]"><span>FEED<br/>🐟</span></button>
-      <button id="tama-play" class="tama-btn bg-[#D6F0FF]"><span>PLAY<br/>⚔️</span></button>
-      <button id="tama-care" class="tama-btn bg-[#D4FFE4]"><span>CARE<br/>🧹</span></button>
-    </div>
-    <div class="mt-3 text-center text-[10px] font-bold text-[#6B7280]">Real pet = real security. FEED = give fish, PLAY = paw-swat vs phish, CARE = clean mess</div>
   </div>`;
 }
 
-function levelCard(id:number, title:string, subtitle:string, icon:string, color:string, shape:string, desc:string, status:'locked'|'active'|'done'): string {
+function raidCardHTML(id:number, title:string, subtitle:string, icon:string, color:string, shape:string, desc:string, status:'locked'|'active'|'done', extra?:string): string {
   const isDone = state.completed.includes(id);
   const locked = state.currentLevel < id && !isDone;
+  const shapeDot = `<span class="triple-dot" style="background:${color}"></span>`;
   return `
-  <div class="card ${isDone? 'bg-[#FFFEF7]':'locked' ? 'bg-[#F3F4F6]':'bg-white'} p-5 ${locked? 'opacity-[0.78]':''}" data-lvl="${id}" style="border-color:${isDone? color: '#111110'}; border-width:${isDone?'3px':'2px'}">
+  <div class="card ${isDone? '':'locked'} p-5 ${locked?'opacity-[0.82]':''}" data-raid="${id}" style="border-color:${isDone?color:'#111110'}; border-width:${isDone?'3px':'2.2px'}">
     <div class="flex gap-4">
-      <div class="level-ring shrink-0 bg-white" style="border-color:${color}; color:${color}; background:${isDone? color+'22':'white'}">
-        <span class="text-[24px]">${icon}</span>
-      </div>
+      <div class="level-ring bg-white" style="border-color:${color}; color:${color}; background:${isDone?color+'22':'white'}"><span class="text-[24px]">${icon}</span></div>
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
-          <h3 class="font-black text-[17px] leading-tight uppercase">Ritual ${id}. ${title}</h3>
-          <span class="text-[10px] font-black tracking-widest px-2 py-0.5 rounded-full border-2 border-[#111110]" style="background:${color}; color:${color==='#F0E442'?'black':'white'}">${shape.toUpperCase()} • ${icon}</span>
-          ${isDone? `<span class="badge bg-[#009E73] text-white">✓ SEALED +${id*32} XP</span>`: locked? `<span class="badge bg-gray-200 text-gray-700">🔒 NAPPING</span>`: `<span class="badge bg-[#0A2342] text-white shimmer">🐾 DO IT</span>`}
+          <h3 class="font-black text-[16px] leading-tight uppercase tracking-tight">Raid ${id}. ${title}</h3>
+          <span class="text-[10px] font-black tracking-widest px-2 py-[2px] rounded-full border-[1.6px] border-ink" style="background:${color}; color:${color==='#F0E442'?'black':'white'}">${shape.toUpperCase()} ${shapeDot} ${icon}</span>
+          ${isDone?`<span class="badge bg-[#009E73] text-white">✓ SEALED +${id*36} XP</span>`:locked?`<span class="badge bg-gray-200 text-gray-700">🔒 NAPPING</span>`:`<span class="badge bg-[#0A2342] text-white shimmer">🐾 WAKE PET</span>`}
         </div>
         <p class="text-[11px] font-bold tracking-widest text-[#0A2342] mt-1">${subtitle}</p>
         <p class="mt-1.5 text-[14px] leading-[1.5] text-[#2A2A2A]">${desc}</p>
+        ${extra||''}
         <div class="mt-3 flex gap-2 flex-wrap" id="actions-${id}"></div>
       </div>
     </div>
@@ -120,106 +152,188 @@ function levelCard(id:number, title:string, subtitle:string, icon:string, color:
 }
 
 function viewHome(): string {
+  const plat = info ? `
+    <div class="mt-2 text-[11px] font-bold bg-[#0A2342] text-white px-3 py-2 rounded-[10px] border-[1.5px] border-ink">
+      <div class="flex flex-wrap gap-2"><span class="badge bg-[#009E73] text-white">WebAuthn ${info.webAuthn.supported?'OK':'NO'}</span><span class="badge bg-white text-black">CTAP2 ${info.externalCTAP2?'YES':'maybe'}</span><span class="badge bg-[#56B4E9] text-white">Platform ${info.platformAuth?'YES':'NO'}</span><span class="badge bg-[#F0E442] text-black">CMA ${info.conditionalMediation?'YES':'NO'}</span><span class="badge bg-[#111110] text-[#F0E442]">rpId ${info.rpId}</span></div>
+      <div class="mt-1 opacity-80">${info.webAuthn.details} — Secure context: ${info.secureContext?'YES':'NO HTTPS needed for prod at who-e.com'}</div>
+    </div>` : `<div class="mt-2 text-[11px] font-bold">Loading probes…</div>`;
+
   return `
   <main class="max-w-[760px] mx-auto px-5 py-6 space-y-5">
-    <div class="card p-0 bg-[#0A2342] text-white border-[#111110] !shadow-[6px_8px_0_#111110] overflow-hidden">
-      <div class="p-5">
-        <div class="flex gap-4">
-          <div class="text-[38px] leading-none hidden md:block">🐈‍⬛🛡️</div>
-          <div class="flex-1">
-            <div class="flex items-center gap-2 mb-1"><span class="text-[11px] font-black tracking-widest bg-[#F0E442] text-black px-2 py-0.5 rounded-full">WHO-E.COM</span><span class="text-[11px] font-bold text-[#56B4E9]">YOUR YUBIKEY IS A PET. FEED IT SECURITY.</span></div>
-            <h2 class="font-black text-[23px] leading-tight uppercase tracking-tight">Keep Your Security Pet Alive</h2>
-            <p class="text-[14px] leading-[1.55] text-white/92 mt-2">Tiny kitten lives inside YubiKey (5.5g apartment). Sleeps when unplugged. Boop gold disc = wake. Do <b>real WebAuthn</b> to feed her: Seal + Battle are real crypto, not demos. Mess = phishing poop. Clean with CARE. No backend, no tracking, offline.</p>
-            <div class="mt-3 flex gap-2 flex-wrap">
-              <span class="badge bg-[#F0E442] text-black">🐾 5 rituals • 4 min</span>
-              <span class="badge bg-white text-[#0A2342]">ᛟ Real WebAuthn</span>
-              <span class="badge bg-[#009E73] text-white">No phish • 9 lives</span>
-            </div>
+    ${tamaDeviceHTML()}
+
+    <div class="card p-5 bg-[#0A2342] text-white border-ink !shadow-[6px_8px_0_#111110]">
+      <div class="flex gap-3">
+        <div class="text-[36px] hidden md:block">🐈‍⬛🛡️</div>
+        <div class="flex-1">
+          <div class="flex items-center gap-2 mb-1"><span class="text-[11px] font-black tracking-widest bg-[#F0E442] text-black px-2 py-[2px] rounded-full">WHO-E.COM</span><span class="text-[11px] font-bold text-[#56B4E9]">PROPER YUBIKEY MAINTENANCE PER YUBICO DOCS</span></div>
+          <h2 class="font-black text-[22px] leading-tight uppercase tracking-tight">Your Passwords Are Being Pillaged. Feed Your Pet Security.</h2>
+          <p class="text-[14px] leading-[1.55] text-white/92 mt-2">YubiPet lives <b>inside your YubiKey</b> (5.5g apartment). Sleeps when unplugged, purrs when you tap gold disc. Real <code>create()</code> feeds hunger, real <code>get()</code> makes happy. Ignore → hunger +0.4/hr decay, happy -0.6/hr if no get in 12h, 💩 poop spawns every 8h (38%). This app <em>is</em> the real setup per Yubico checklist.</p>
+          ${plat}
+          <div class="mt-3 flex gap-2 flex-wrap">
+            <span class="badge bg-[#F0E442] text-black">🐾 5 rituals • 4 min</span>
+            <span class="badge bg-white text-[#0A2342]">ᛟ rpId=${info?.rpId||location.hostname} → phishing dies</span>
+            <span class="badge bg-[#009E73] text-white">Local vault only • No tracking</span>
           </div>
         </div>
       </div>
-      <div class="bg-[#FFFEF7] text-[#111110] px-5 py-3 flex items-center gap-3 border-t-2 border-[#111110]">
-        <button id="btn-horn" class="btn btn-primary !min-h-[44px] text-[13px]">📯 WAKE PET — BOOP!</button>
-        <span class="text-[12px] font-bold">Sounds are oscillators — works offline</span>
+      <div class="mt-3 bg-[#FFFEF7] text-ink px-4 py-3 flex items-center gap-3 border-t-[2.2px] border-ink rounded-b-[18px] -mx-5 -mb-5">
+        <button id="btn-raid-horn" class="btn btn-primary !min-h-[44px] text-[13px]">📯 BLAST HORN — WAKE</button>
+        <span class="text-[12px] font-bold hidden md:block">Tip: WebAudio only — purr 45Hz+18Hz LFO, boop 880Hz, forge hammer, victory 220→440Hz</span>
       </div>
     </div>
 
-    ${tamaDevice()}
+    <div class="space-y-4" id="raids">
+      ${raidCardHTML(1,'Wake — Probe','REAL WebAuthn probe per Yubico','😼','#E69F00','circle',
+        `YubiPet checks <code>PublicKeyCredential</code>, <code>isExternalCTAP2SecurityKeySupported</code> (YubiKeys = cross-platform), <code>isUserVerifyingPlatformAuthenticatorAvailable</code>, <code>isConditionalMediationAvailable</code>. Your egg shakes, tests USB/NFC, gold disc blinks.`, 'active',
+        `<div class="mt-2 flex gap-2"><button id="raid1-probe" class="btn btn-ghost !min-h-[40px] text-[12px]">🔍 PROBE AGAIN</button><button id="raid1-complete" class="btn btn-blue !min-h-[40px] text-[12px]">✓ MARK AWAKE +25 XP</button></div>` )}
 
-    <section id="levels" class="space-y-4">
-      ${levelCard(1, 'Wake', 'PROBE • 100 XP • WEB AUTHN CHECK', '😼', '#E69F00', 'circle', 'Check if browser can wake pet: PublicKeyCredential, platform auth, conditional mediation. Tap YubiKey gold disc = doorbell. NFC = tap phone back like petting!', 'active')}
-      ${levelCard(2, 'Feed Claw', 'PIN LESSON • 150 XP', '🔨', '#56B4E9', 'square', 'PIN lives inside YubiKey secure element, never leaves. Set via Yubico Authenticator app. Browser uses <code>userVerification=preferred</code> — OS asks if set. Page never sees PIN.', 'active')}
-      ${levelCard(3, 'Seal', 'REAL FORGE • 300 XP • CREATES CRED', 'ᛟ', '#009E73', 'triangle', 'REAL: <code>navigator.credentials.create()</code> rpId = your host (who-e.com or localhost), challenge 32B random, <code>cross-platform</code>, <code>attestation none</code>. Stores Rune-ID in fish-bowl localStorage. Risk -48%!', 'active')}
-      ${levelCard(4, 'Battle', 'REAL GET • 300 XP • VS PHISH', '⚔️', '#D55E00', 'diamond', 'Phisher built fake who-e.co! Pet hisses: rpId mismatch, signature fails. REAL <code>get()</code>. Tap gold disc to swat. Shake if miss.', 'active')}
-      ${levelCard(5, 'Oath', 'BACKUP • 250 XP • CONNECT ACCOUNTS', '📜', '#CC79A7', 'hex', 'Connect real accounts: GitHub, Google, Apple, Microsoft + 2nd key + paper codes. Checklist below. 9 lives need 2 houses.', 'active')}
-    </section>
+      ${raidCardHTML(2,'Feed Claw — PIN Done Right','Yubico PIN best practice: numeric-only','🔨','#56B4E9','square',
+        `YubiKey PIN never leaves chip — encrypted via PIN/UV auth protocol (CTAP2). Yubico says: <b>use numeric-only PIN</b> because WebAuthn clients only require alphanumeric for consistent UX. 8 attempts total. 3 fails in a row → remove/reinsert = reboot. 8 fails → FIDO2 blocked → must <code>ykman fido reset</code> (wipes ALL U2F/FIDO2 registrations — check <a href="https://www.yubico.com/works-with-yubikey/catalog/" target="_blank">catalog</a> for impact). Bio Multi-Protocol shares PIN with PIV. Default min 4 regular, 6 FIPS — configurable via <code>ykman fido access set-min-pin-length</code> / YK SDK <code>TrySetPinConfig</code>.`, 'active',
+        `<div class="mt-3 prose-yubi bg-white border-[1.6px] border-ink rounded-[12px] p-3">
+          <div class="font-black text-[12px]">PIN SETUP — OFFICIAL LINKS</div>
+          <div class="mt-2 flex gap-2 flex-wrap">
+            <a class="btn btn-ghost !min-h-[36px] text-[11px]" href="https://www.yubico.com/products/yubico-authenticator" target="_blank">📱 Yubico Authenticator</a>
+            <a class="btn btn-ghost !min-h-[36px] text-[11px]" href="https://www.yubico.com/support/download/yubikey-manager" target="_blank">🔧 YubiKey Manager</a>
+            <a class="btn btn-ghost !min-h-[36px] text-[11px]" href="https://support.yubico.com/hc/en-us/articles/360016615919-Understanding-YubiKey-PINs" target="_blank">📄 PIN Docs</a>
+          </div>
+          <div class="mt-3 grid grid-cols-1 gap-2">
+            <div><span class="ykman-code">ykman fido info</span> — shows PIN set? retries left? alwaysUv? min PIN length</div>
+            <div><span class="ykman-code">ykman fido access change-pin</span> — set/change numeric PIN (4-63 chars, 6-8 on Bio Multi prior 5.7.4 / 6-63 after)</div>
+            <div><span class="ykman-code">ykman fido access set-min-pin-length 6</span> — enforce longer (FIPS =6). Org can also set via TrySetPinConfig + allow-list RPs</div>
+            <div><span class="ykman-code">ykman fido access toggle-always-uv</span> — alwaysUv True → ignores RP UV discouraged, requires UV every time (FIPS)</div>
+          </div>
+          <div class="mt-2 text-[12px] font-bold">⚠️ Reset wipes everything: <span class="ykman-code">ykman fido reset</span> — remove, reinsert, touch within 30s (5s window). Google/GitHub etc affected if they used FIDO2/U2F. Services only TOTP/OTP not affected.</div>
+        </div>` )}
 
-    <div class="card p-5">
-      <h3 class="font-black uppercase text-[14px] tracking-widest">AAA SAFE • CUTE + ACCESSIBLE</h3>
-      <div class="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-[13px] leading-[1.5]">
-        <div class="flex gap-2"><span class="w-8 h-8 rounded-full bg-[#E69F00] border-2 border-[#111110] grid place-items-center">◯</span><span><b>Shape</b> + <b>Icon</b> + <b>Text</b> triple-encoded — colorblind safe.</span></div>
-        <div class="flex gap-2"><span class="w-8 h-8 rounded-full bg-[#56B4E9] border-2 border-[#111110] grid place-items-center">■</span><span>18px/1.65, 56px nav, safe-area, 48px tap, focus #0072B2 — AAA Okabe-Ito.</span></div>
-        <div class="flex gap-2"><span class="w-8 h-8 rounded-full bg-[#009E73] border-2 border-[#111110] grid place-items-center">▲</span><span>No backend, offline PWA, ink borders, purr audio, fish 🐟</span></div>
-      </div>
+      ${raidCardHTML(3,'Seal Hoard — Real create()','Collect nickname BEFORE create() per Yubico best practice','ᛟ','#009E73','triangle',
+        `Real <code>navigator.credentials.create()</code> with <b>proper options per Yubico checklist</b>: rp {id=${info?.rpId||location.hostname}, name="YubiPet — Who-e.com"}, user {id: random 32B, name:"yubipet", displayName: nickname}, challenge 32B crypto.random, pubKeyCredParams -7 ES256 + -257 RS256, excludeCredentials from vault (prevent duplicate), authenticatorSelection {attachment: cross-platform (YubiKey), residentKey: discouraged (2FA) / required (passkey), userVerification: preferred initial → required for passkey per Scenario 1}, attestation none (privacy — Guide explains direct), timeout 60000, hints ["security-key"], extensions {credProps:true, minPinLength:true}.`, 'active',
+        `
+        <div class="mt-3 bg-[#FFFEF7] border-[1.6px] border-ink rounded-[12px] p-3">
+          <label class="text-[11px] font-black tracking-widest">YOUR PET NICKNAME — YUBICO SAYS COLLECT BEFORE CREATE()</label>
+          <div class="mt-1 flex gap-2">
+            <input id="pet-nickname" class="input !text-[15px]" maxlength="48" placeholder="My YubiKey — Fana Guard" value="${nickname.replace(/"/g,'&quot;')}" />
+          </div>
+          <div class="mt-2 flex gap-2 flex-wrap items-center">
+            <label class="flex items-center gap-2 text-[12px] font-bold"><input type="checkbox" id="rk-required" /> Passkey (residentKey required — stored on YubiKey, 25 max YK5 / 100 Bio, discoverable)</label>
+            <span class="text-[11px] opacity-70">Default: discouraged = 2FA mode, unlimited server-side creds, local vault tracking</span>
+          </div>
+          <div class="mt-3 flex gap-2">
+            <button id="raid3-seal" class="btn btn-primary !min-h-[44px] text-[13px]">ᛟ SEAL HOARD — REAL CREATE()</button>
+            <span id="seal-status" class="text-[12px] font-bold self-center"></span>
+          </div>
+          <div class="mt-2 text-[11px]">YubiPet stores vault <code>yubipet_vault_v1</code> as array of {rawIdB64, rpId, nickname, transports, alg, resident, aaguid} — real private key stays on YubiKey, never leaves chip.</div>
+        </div>` )}
+
+      ${raidCardHTML(4,'Battle — Real get() vs Jarl Phisher','rpId binding defeats phishing — evil-login.com fails','⚔️','#D55E00','diamond',
+        `Real <code>navigator.credentials.get()</code> — allowCredentials = vault creds, challenge 32B, rpId=${info?.rpId||location.hostname}, userVerification preferred, timeout 60000. Demo evil site <code>evil-login.com</code> tries to use same cred ID but browser checks <b>rpId must match</b> → fails → phish sunk. That's Yubico's core trick. 5+ wins = happy+ treats.`, 'active',
+        `<div class="mt-2 flex gap-2 flex-wrap">
+          <button id="raid4-battle" class="btn btn-blue !min-h-[44px] text-[13px]">⚔️ BATTLE — REAL GET() — DEFEND!</button>
+          <button id="raid4-mini" class="btn btn-ghost !min-h-[44px] text-[12px]">🎮 PAW-SWAT MINI</button>
+          <span id="battle-status" class="text-[12px] font-bold self-center"></span>
+        </div>
+        <div id="swat-area" class="mt-3 hidden">
+          <div class="text-[11px] font-black tracking-widest mb-2">PAW-SWAT 3x3 — WHACK RAIDERS! 12s</div>
+          <div id="swat-grid" class="grid grid-cols-3 gap-2 max-w-[280px]"></div>
+          <div class="mt-2 text-[12px] font-bold"><span id="swat-score">0</span> swats • High <span id="swat-high">${state.pawScore}</span></div>
+        </div>` )}
+
+      ${raidCardHTML(5,'Oath — Keep Connections Alive','Yubico says: backup, 2nd key, paper codes','📜','#CC79A7','hex',
+        `Maintain YubiKey connections properly — add YubiKey to real accounts, paper recovery codes (not screenshot), 2nd key buddy (5.5g apartment each), check Works with YubiKey catalog. Vault export/import JSON for backup — note private keys never leave YubiKey, only public metadata local. Reset impact: FIDO2 reset wipes U2F+FIDO2 all registrations — catalog shows Google/GitHub affected if they used FIDO2/U2F, TOTP/OTP not. YubiPet tracks locally since browser cannot enumerate YubiKey without resident discovery (need resident get via empty allowCredentials — YK5 25 max).`, 'active',
+        `<div class="mt-3" id="oath-accounts"></div>
+         <div class="mt-3 flex gap-2"><button id="raid5-oath" class="btn btn-green !min-h-[44px] text-[13px]">📜 TAKE OATH +250 XP — 9 LIVES</button><span id="oath-status" class="text-[12px] font-bold self-center"></span></div>` )}
     </div>
-
-    <footer class="text-center text-[12px] leading-[1.4] text-[#6B7280] py-6">
-      <p class="font-black text-[#111110] uppercase tracking-widest">who-e.com — Solo personal project — YubiPet lives in your YubiKey, no connection to Yubico/employer, built public/free-tier only</p>
-      <p class="mt-1">YubiPet v5 • Fana 60.264N,5.33E • No tracking • MIT • 🐾 who-e.com • Who-e are you? Tap to prove!</p>
-    </footer>
   </main>`;
 }
 
 function viewVault(): string {
-  const cred = getStored();
-  const hats = HATS.map(h=>{
-    const unlocked = state.hatsUnlocked.includes(h.id) || h.id==='none';
-    return `<button data-hat="${h.id}" class="hat-btn ${state.hat===h.id?'ring-4 ring-[#0A2342] bg-[#F0E442]':'bg-white'} ${!unlocked?'opacity-40':''} border-2 border-[#111110] rounded-[14px] p-3 flex flex-col items-center gap-1 min-w-[88px] active:scale-95 transition"><span class="text-[24px]">${h.emoji}</span><span class="text-[10px] font-black uppercase">${h.name}</span><span class="text-[9px]">${unlocked?'✓':`Lv${h.unlockedAt}`}</span></button>`;
-  }).join('');
-  const accHtml = accounts.map(a=>`
-    <div class="flex items-center gap-3 p-3 rounded-xl border-2 border-[#111110] ${a.done?'bg-[#009E73]/10':'bg-white'}">
-      <input type="checkbox" data-acc="${a.id}" ${a.done?'checked':''} class="w-5 h-5 accent-[#0A2342]"/>
-      <div class="flex-1 min-w-0">
-        <div class="flex items-center gap-2"><span class="font-black text-[14px]">${a.label}</span>${a.url? `<a href="${a.url}" target="_blank" class="text-[11px] underline text-[#0072B2]">open →</a>`:''}</div>
-        <p class="text-[12px] text-[#6B7280] leading-[1.3]">${a.hint}</p>
+  const vaultHTML = vault.length ? vault.map((c)=>`
+    <div class="card p-4">
+      <div class="flex gap-3">
+        <div class="level-ring bg-white text-[14px]" style="border-color:#009E73">${c.icon||'🐾'}</div>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-black text-[15px] uppercase">${c.nickname}</span>
+            <span class="badge bg-[#0A2342] text-white">ᛟ ${shortId(c.rawIdB64)}</span>
+            <span class="badge ${c.residentKey?'bg-[#009E73] text-white':'bg-white text-black'}">${c.residentKey?'DISCOVERABLE PASSKEY':'2FA CRED'}</span>
+            <span class="badge bg-[#F0E442] text-black">ALG ${c.alg}</span>
+            <span class="badge bg-white text-black">${(c.transports||[]).join('+')||'usb+nfc'}</span>
+          </div>
+          <div class="mt-1 text-[11px] font-bold text-[#6B7280] flex flex-wrap gap-2">
+            <span>rpId ${c.rpId} • ${c.rpName}</span><span>•</span><span>Created ${fmtDate(c.createdAt)} • Last ${fmtAgo(c.lastUsedAt)}</span>
+            <span>•</span><span>aaguid ${c.aaguid||'none'}</span>
+          </div>
+          <div class="mt-2 flex gap-2 flex-wrap">
+            <button data-test="${c.rawIdB64}" class="btn btn-blue !min-h-[36px] text-[11px] test-cred">🧪 TEST GET()</button>
+            <button data-del="${c.rawIdB64}" class="btn btn-ghost !min-h-[36px] text-[11px] del-cred">🗑️ REMOVE</button>
+          </div>
+        </div>
       </div>
-      <span class="text-[10px] font-black">${a.done?'✅':'○'}</span>
-    </div>
-  `).join('');
+    </div>`).join('') : `<div class="card p-6 text-center"><div class="text-[32px]">😾</div><div class="font-black">No credentials sealed yet</div><div class="text-[13px] opacity-70 mt-1">Go seal hoard — real create() — then test with battle!</div></div>`;
+
+  const accountsHTML = accounts.map(a=>`
+    <div class="flex items-center gap-2 p-2 rounded-[12px] border-[1.6px] border-ink ${a.done?'bg-[#009E73]/12':''}">
+      <input type="checkbox" ${a.done?'checked':''} data-acc="${a.id}" class="w-[18px] h-[18px] accent-[#009E73]" />
+      <span class="text-[16px]">${a.icon}</span>
+      <div class="flex-1 min-w-0"><div class="font-black text-[13px] uppercase">${a.label}</div><div class="text-[11px] opacity-70 leading-tight">${a.hint}</div></div>
+      ${a.url?`<a href="${a.url}" target="_blank" class="btn btn-ghost !min-h-[32px] !px-2 text-[10px]">OPEN ↗</a>`:''}
+    </div>`).join('');
+
   return `
   <main class="max-w-[760px] mx-auto px-5 py-6 space-y-5">
-    <h2 class="font-black text-[26px] uppercase tracking-tight">YubiPet Vault ᛟ</h2>
-    <div class="card p-5 space-y-3 bg-[#FFFEF7]">
-      <div class="flex items-center justify-between flex-wrap gap-2"><span class="font-black uppercase text-[13px]">Rune ID — Pet Home</span><span class="badge ${cred? 'bg-[#009E73] text-white':'bg-gray-200 text-gray-700'}">${cred? `ᛟ LIVES IN ${cred.transports?.[0]?.toUpperCase()||'YUBIKEY'}`:'💤 EMPTY HOUSE'}</span></div>
-      ${cred? `<div class="text-[13px] font-mono bg-[#0A2342] text-[#F0E442] p-3 rounded-xl break-all border-2 border-[#111110]">ᛟ Rune: ${cred.rawIdB64.slice(0,28)}…<br/>Sealed: ${new Date(cred.createdAt).toLocaleString()}<br/>House: ${(cred.transports||[]).join(', ')} • 60.264N</div>` : `<div class="p-4 rounded-xl bg-[#0A2342]/10 border-2 border-dashed border-[#0A2342] text-[14px]"><p class="font-black">No pet yet</p><p class="text-[#4B5563]">Buy YubiKey 5 NFC ~$50, plug, complete Seal. Works on who-e.com or localhost.</p></div>`}
-      <div class="flex gap-2 flex-wrap"><button id="btn-clear" class="btn btn-ghost text-[12px]">🗑️ Evict pet</button><button id="btn-test" class="btn btn-primary text-[12px]">🐾 Boop test get</button><button id="btn-treat" class="btn btn-ghost text-[12px]">🐟 Fish +1</button></div>
-    </div>
-
-    <div class="card p-5 space-y-3">
-      <h3 class="font-black uppercase text-[13px]">Connect Real Accounts — Manual checklist (no OAuth, local only)</h3>
-      <p class="text-[12px] text-[#6B7280]">We don't scrape. You tick. Links open official security pages. 9 lives need 2 houses + paper codes.</p>
-      <div class="space-y-2">${accHtml}</div>
-      <div class="pt-2 text-[12px] font-bold">${accounts.filter(a=>a.done).length}/${accounts.length} done • ${accounts.filter(a=>a.done).length>=4? '🎉 Nice — pet safe!' : 'Keep going — pet hungry'}</div>
-    </div>
-
-    <div class="card p-5 space-y-3">
-      <h3 class="font-black uppercase text-[13px]">Wardrobe — ${state.hatsUnlocked.length}/${HATS.length} hats</h3>
-      <div class="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">${hats}</div>
-    </div>
-
-    <div class="card p-5 space-y-3">
-      <h3 class="font-black uppercase text-[13px]">Risk vs Honor</h3>
-      <div class="grid grid-cols-2 gap-4">
-        <div><p class="text-[11px] font-bold">RISK</p><div class="risk-track mt-1"><div class="risk-fill" style="width:${state.risk}%"></div></div><p class="text-[12px] mt-1">${Math.round(state.risk)}% — ${state.risk>60?'Messy hoard! Clean!':'Purring safe.'}</p></div>
-        <div><p class="text-[11px] font-bold">HONOR + FISH</p><p class="text-[28px] font-black">${state.honor} ᛟ • ${state.treats} 🐟</p><p class="text-[12px]">Lv ${state.level} • ${state.xp} XP • Paw ${state.pawScore}</p></div>
+    <div class="card p-5">
+      <h2 class="font-black text-[20px] uppercase tracking-tight">🛡️ Vault — YubiKey Connections — yubipet_vault_v1 (array)</h2>
+      <p class="text-[13px] leading-[1.5] mt-1 opacity-80">Per Yubico: browser cannot enumerate YubiKey resident keys (25 YK5, 100 Bio) without authenticator API — so YubiPet maintains local vault. Real private keys stay on YubiKey, never leave chip. Vault stores public metadata only (rawIdB64, rpId, transports, alg). Works with any RP — we track locally and prompt you to add accounts.</p>
+      <div class="mt-4 space-y-3">${vaultHTML}</div>
+      <div class="mt-4 flex gap-2 flex-wrap">
+        <button id="btn-export-vault" class="btn btn-ghost !min-h-[40px] text-[12px]">💾 EXPORT VAULT JSON</button>
+        <button id="btn-import-vault" class="btn btn-ghost !min-h-[40px] text-[12px]">📤 IMPORT JSON</button>
+        <button id="btn-clear-vault" class="btn btn-ghost !min-h-[40px] text-[12px] bg-[#FFE0E0]">🗑️ CLEAR VAULT (local only, key stays)</button>
+        <input type="file" id="import-file" accept=".json" class="hidden" />
       </div>
     </div>
 
-    <div class="card p-5 space-y-3">
-      <h3 class="font-black uppercase text-[13px]">Export / Import (local only)</h3>
-      <p class="text-[13px] text-[#4B5563]">Move pet to new den. Nothing leaves unless you share parchment.</p>
-      <div class="flex gap-2 flex-wrap"><button id="btn-export" class="btn btn-ghost text-[12px]">⬇️ Export JSON</button><label class="btn btn-ghost text-[12px] cursor-pointer">⬆️ Import <input id="file-import" type="file" accept=".json" class="hidden"/></label></div>
-      <textarea id="export-area" class="w-full mt-2 h-32 text-[12px] font-mono p-3 rounded-xl border-2 border-[#111110] bg-[#FFFEF7] hidden"></textarea>
+    <div class="card p-5">
+      <h3 class="font-black text-[16px] uppercase">🔧 YubiKey Health & Maintenance — per docs.yubico.com / support.yubico.com</h3>
+      <div class="mt-3 prose-yubi space-y-3">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
+          <div class="bg-[#FFFEF7] border-[1.6px] border-ink rounded-[12px] p-3"><div class="font-black">WebAuthn</div><div>${info?.webAuthn.supported?'✅ Supported — '+info?.webAuthn.details:'❌ Not supported'}</div><div>Secure context: ${info?.secureContext?'✅':'❌ need HTTPS'}</div><div>rpId: <code>${info?.rpId||location.hostname}</code> — evil-login.com can't reuse</div></div>
+          <div class="bg-[#FFFEF7] border-[1.6px] border-ink rounded-[12px] p-3"><div class="font-black">Transports probed</div><div>External CTAP2: ${info?.externalCTAP2?'YES':'maybe/unknown'}</div><div>Platform auth: ${info?.platformAuth?'YES':'NO'}</div><div>Conditional mediation: ${info?.conditionalMediation?'YES':'NO'} — for autofill passkeys</div></div>
+        </div>
+
+        <h4>📍 PIN management — numeric-only best practice</h4>
+        <p>Refs: <a href="https://support.yubico.com/hc/en-us/articles/360016615919" target="_blank">Understanding YubiKey PINs</a>, YK SDK <code>TrySetPinConfig</code>, <code>TryToggleAlwaysUv</code></p>
+        <div class="bg-white border-[1.6px] border-ink rounded-[12px] p-3 space-y-2">
+          <div><span class="ykman-code">ykman fido info</span> — must have. Shows PIN set? retries left (8 total, 3 fails → reinsert reboot)? alwaysUv? min PIN length? Enterprise Attestation?</div>
+          <div><span class="ykman-code">ykman fido access change-pin</span> — set numeric PIN. Best practice numeric-only because clients only require alphanumeric.</div>
+          <div><span class="ykman-code">ykman fido access set-min-pin-length 6</span> — regular default 4, FIPS default 6. Prior 5.7.4 Bio Multi: 6-8 if PIV enabled else 4-63. 5.7.4+ : 6-8 if PIV or 6-63 if not. Use TrySetPinConfig to set min + allow-list RPs allowed to read it.</div>
+          <div><span class="ykman-code">ykman fido access toggle-always-uv</span> — toggles. alwaysUv True → ignores RP UV discouraged, forces UV every time. FIPS needs it. Check before toggling (TryToggleAlwaysUv toggles both ways!).</div>
+          <div>Yubico Authenticator: App → Passkeys / Fingerprints / Certificates screen → Change PIN. Bio Multi-Protocol shares PIN with PIV.</div>
+          <div>⚠️ 8 wrong PIN → FIDO blocked → need <span class="ykman-code">ykman fido reset</span> — remove/reinsert touch within 30s (5s window after power-up). Wipes U2F+FIDO2 all registrations! Check <a href="https://www.yubico.com/works-with-yubikey/catalog/" target="_blank">Works catalog</a> — Google/GitHub etc affected if FIDO2/U2F. TOTP/Yubico OTP not.</div>
+        </div>
+
+        <h4>🛡️ Connections — how third-party webapp maintains</h4>
+        <p>WebAuthn API has no <code>getAllCredentials()</code> for privacy. YubiKey can store 25 resident (discoverable) creds on YK5, 100 on Bio — but browser can't list without resident discovery (empty allowCredentials + residentKey required). So pattern:</p>
+        <ul class="list-disc pl-5">
+          <li>Store vault locally <code>yubipet_vault_v1</code> array — metadata only (rawIdB64, rpId, nickname, transports, alg, resident bool, aaguid placeholder)</li>
+          <li>On seal, push to vault + excludeCredentials prevents duplicate same key</li>
+          <li>On battle, allowCredentials = vault creds → real get() → update lastUsedAt</li>
+          <li>For real RPs (GitHub etc), we can't read their registration — we track checklist <code>yubipet_accounts_v1</code> with done booleans, prompt user to add YubiKey at official URLs</li>
+          <li>For reset impact, we link to catalog — services listing FIDO2/WebAuthn/U2F affected, services only listing OTP/OATH-TOTP not.</li>
+        </ul>
+
+        <h4>🔌 NFC / USB tips</h4>
+        <p>USB-A/C: insert firmly, touch gold disc when blinks (not tap). NFC: place key on phone NFC spot, hold 1-2s, don't move. If fail after 3 PIN tries → reinsert. If no blink → FIDO2 disabled? Check Yubico Authenticator → Toggle applications → enable FIDO2. Windows 10/11: run YubiKey Manager as admin to detect Security Key series.</p>
+
+        <h4>🏅 Attestation — per WebAuthn Readiness Checklist</h4>
+        <p>Yubico checklist: set attestation <code>direct</code> + save raw statement for model inspection (AAGUID → image etc), use transport hint <code>security-key</code>. We use <code>none</code> for privacy in demo, but explain direct in Guide. In prod RP, use direct + store raw + metadata about authenticator. Also check CTAP extensions: HMAC Secret, Cred Protect.</p>
+      </div>
+    </div>
+
+    <div class="card p-5">
+      <h3 class="font-black uppercase text-[14px]">📋 Accounts — Keep Connections Alive (yubipet_accounts_v1)</h3>
+      <div class="mt-3 grid grid-cols-1 gap-2" id="vault-accounts">${accountsHTML}</div>
+      <div class="mt-3 text-[11px] opacity-70">Checklist saved local only. When you add YubiKey to GitHub etc, tick. For reset, check catalog first: <a href="https://www.yubico.com/works-with-yubikey/catalog/" target="_blank" class="underline font-bold">Works with YubiKey Catalog</a></div>
     </div>
   </main>`;
 }
@@ -227,24 +341,63 @@ function viewVault(): string {
 function viewGuide(): string {
   return `
   <main class="max-w-[760px] mx-auto px-5 py-6 space-y-5">
-    <h2 class="font-black text-[26px] uppercase">Guide 📜</h2>
+    <div class="card p-5">
+      <h2 class="font-black text-[20px] uppercase">📚 Guide — Yubico Docs Summarized — How to Properly Maintain Connections</h2>
+      <div class="prose-yubi mt-3 space-y-4">
+        <h3>1. WebAuthn checklist — Yubico says</h3>
+        <p>From <a href="https://developers.yubico.com/WebAuthn/WebAuthn-Readiness-Checklist/" target="_blank">WebAuthn Readiness Checklist</a>:</p>
+        <ul class="list-disc pl-5">
+          <li><b>User Verification:</b> Explicitly set UV. Scenario 1 (WebAuthn/FIDO2 passwordless) → <code>userVerification: required</code> on create() and get(). Scenario 2 (second factor) → <code>discouraged</code> to minimize disruption. YubiPet default <code>preferred</code> balanced, <code>required</code> when residentKey required (passkey) — credProps precedence per spec.</li>
+          <li><b>Attestation:</b> Use <code>attestation: direct</code> + save raw attestation statement + get metadata (image etc) + use transport hint <code>security-key</code> to guide UX (if no NFC). Default <code>none</code> replaces attestation with None — privacy but no model. We use <code>none</code> here, explain direct in Guide.</li>
+          <li><b>CTAP extensions:</b> Consider HMAC Secret, Cred Protect.</li>
+        </ul>
 
-    <div class="card p-5 space-y-4 bg-[#FFFEF7]">
-      <h3 class="font-black">🐾 PAW-SWAT MINI — whack phish!</h3>
-      <p class="text-[13px] text-[#4B5563]">Phishers pop like mice. 12s. Boop + swat are WebAudio. Score → fish.</p>
-      <div id="paw-arena" class="grid grid-cols-3 gap-3 bg-[#0A2342] p-4 rounded-[16px] border-2 border-[#111110] min-h-[180px] relative overflow-hidden">
-        <div id="paw-score" class="absolute top-2 left-3 text-[#F0E442] font-black text-[12px] tracking-widest">0 • 12s</div>
-        ${Array.from({length:9}).map((_,i)=>`<button data-hole="${i}" class="hole w-full aspect-square bg-[#FFFEF7] rounded-[16px] border-2 border-[#111110] grid place-items-center text-[24px] font-black relative overflow-hidden">🕳️<span class="hole-mole absolute text-[30px] hidden">🏴‍☠️</span></button>`).join('')}
+        <h3>2. rpId binding — why who-e.com phishing fails</h3>
+        <p>Registration: <code>rp: {id: location.hostname, name: "YubiPet — Who-e.com"}</code>. Auth: <code>rpId: location.hostname</code>. Browser enforces: assertion only valid if RP ID matches effective domain or suffix. So if evil phisher at <code>evil-login.com</code> tries to use your YubiPet cred (rpId who-e.com), WebAuthn API throws — credential not found. That's the core anti-phish. Always set rpId = hostname, not hard-coded wrong domain.</p>
+
+        <h3>3. Resident vs non-resident — YubiKey limits</h3>
+        <p>Per <a href="https://docs.yubico.com/" target="_blank">docs.yubico.com</a>:</p>
+        <ul class="list-disc pl-5">
+          <li>Non-resident (server-side): credential private key wrapped, stored on server, YubiKey can handle unlimited. Our default <code>residentKey: discouraged</code> = this mode.</li>
+          <li>Resident / discoverable = passkey: stored on YubiKey, 25 slots YK5, 100 Bio. User can log in without typing username (empty allowCredentials). Set <code>residentKey: required</code> + <code>requireResidentKey: true</code> + <code>userVerification: required</code> for passwordless.</li>
+          <li>Browser can't enumerate YubiKey without auth — no list-all API for privacy. Need to call get() with empty allowCredentials + resident to discover. YubiPet tracks locally instead.</li>
+          <li>Bio series specifics: fingerprint enrollment needs PIN first, shares PIN with PIV if Multi-protocol, 6-8 chars if PIV enabled depending firmware.</li>
+        </ul>
+
+        <h3>4. How third-party webapp maintains connections (like YubiPet)</h3>
+        <p>Since Web API can't read YubiKey, pattern:</p>
+        <ol class="list-decimal pl-5">
+          <li>On seal (create), store {rawIdB64, rpId, nickname, transports, alg} in <code>yubipet_vault_v1</code> array (localStorage only, offline PWA, no tracking)</li>
+          <li>Use <code>excludeCredentials</code> = vault creds to prevent duplicate registration</li>
+          <li>On battle (get), <code>allowCredentials</code> = vault creds, challenge 32B, rpId hostname, UV preferred</li>
+          <li>For external RPs (GitHub etc) — can't read their creds, so maintain checklist <code>yubipet_accounts_v1</code> with done booleans + last used, prompt user to add YubiKey at official URLs, export/import JSON for backup</li>
+          <li>Explain reset impact: <code>ykman fido reset</code> wipes U2F+FIDO2 all — check catalog before reset, re-register after</li>
+        </ol>
+
+        <h3>5. PIN, alwaysUv, minPinLength — maintenance</h3>
+        <p>See Vault tab for <code>ykman fido info</code>, change-pin, set-min-pin-length, toggle-always-uv. Numeric-only PIN best practice per Yubico (clients only require alphanumeric). FIPS requires alwaysUv True + min 6.</p>
+
+        <h3>6. Links — add YubiKey to real accounts</h3>
+        <div class="bg-white border-[1.6px] border-ink rounded-[12px] p-3 text-[12px] space-y-1">
+          <div>🐙 <a href="https://github.com/settings/security" target="_blank">GitHub — Settings → Security keys → Add</a></div>
+          <div>🔍 <a href="https://myaccount.google.com/signinoptions/two-step-verification" target="_blank">Google — 2-Step → Security keys</a></div>
+          <div>🍎 <a href="https://appleid.apple.com/" target="_blank">Apple ID — Sign-In & Security → Security Keys</a></div>
+          <div>🪟 <a href="https://mysignins.microsoft.com/security-info" target="_blank">Microsoft — Security info → Add security key</a></div>
+          <div>☁️ <a href="https://dash.cloudflare.com/profile/authentication" target="_blank">Cloudflare — Profile → Authentication → Add key</a></div>
+          <div>📦 <a href="https://console.aws.amazon.com/iam/home#/security_credentials" target="_blank">AWS IAM — MFA → Security key</a></div>
+          <div>🔐 <a href="https://start.1password.com/signin?#add-mfa" target="_blank">1Password — Manage 2FA → Add security key</a></div>
+        </div>
+        <p class="text-[12px]">Backup advice per Yubico: print recovery codes on paper not screenshot, store in safe, register 2nd key (buddy), 9 lives = 2 houses. If you lose key, use recovery codes or 2nd key.</p>
+
+        <h3>7. Official Yubico docs used</h3>
+        <ul class="list-disc pl-5 text-[12px]">
+          <li><a href="https://developers.yubico.com/WebAuthn/" target="_blank">WebAuthn Overview</a> — registration/auth flows, rp/user, challenge</li>
+          <li><a href="https://developers.yubico.com/WebAuthn/WebAuthn-Readiness-Checklist/" target="_blank">WebAuthn Readiness Checklist</a> — UV, attestation direct, transport hints, CTAP extensions</li>
+          <li><a href="https://support.yubico.com/hc/en-us/articles/360016615919" target="_blank">Understanding YubiKey PINs</a> — numeric-only, 8 attempts, 3 fails reinsert, ykman fido info</li>
+          <li><a href="https://docs.yubico.com/hardware/yubikey/yk-manual/fido2.html" target="_blank">FIDO2 manual — ykman commands, reset, alwaysUv, minPinLength, Toggle applications</a></li>
+          <li>Products: <a href="https://www.yubico.com/products/yubico-authenticator" target="_blank">Yubico Authenticator</a>, <a href="https://www.yubico.com/support/download/yubikey-manager" target="_blank">YubiKey Manager</a>, <a href="https://www.yubico.com/works-with-yubikey/catalog/" target="_blank">Works catalog</a></li>
+        </ul>
       </div>
-      <div class="flex gap-2 flex-wrap"><button id="btn-paw-start" class="btn btn-primary text-[12px]">🐾 Start!</button><button id="btn-paw-treat" class="btn btn-ghost text-[12px]">🐟 Claim treats</button></div>
-    </div>
-
-    <div class="space-y-4">
-      <div class="card p-5 bg-[#FFFEF7]"><h3 class="font-black">Why real WebAuthn?</h3><p class="text-[14px] mt-2">Passwords = copyable fish bait. YubiKey seal checks <b>exact host rpId</b> — signs only for who-e.com, never who-e.co. Phish clone sinks.</p><div class="mt-2 p-2 rounded-lg bg-[#0A2342] text-[#F0E442] font-mono text-[11px]">rpId: location.hostname // pet only lives at real home</div></div>
-      <div class="card p-5"><h3 class="font-black">PIN never leaves</h3><p class="text-[14px] mt-2">Set PIN inside YubiKey via Yubico Authenticator. <code>userVerification=preferred</code> — OS asks pet for PIN, page never sees. Secure element = tiny house.</p></div>
-      <div class="card p-5"><h3 class="font-black">Two keys = nine lives</h3><p class="text-[14px] mt-2">At 60.264N, one longship lost = death. Have 2 keys: one on body, one in chest. Register both.</p></div>
-      <div class="card p-5 bg-[#111110] text-white"><h3 class="font-black text-[#F0E442]">Raider talk — sniffed by pet</h3><ul class="mt-2 text-[13px] list-disc pl-5 space-y-1">${raiderQuips.map(q=>`<li>"${q}"</li>`).join('')}</ul></div>
-      <div class="card p-5 bg-[#FFFEF7]"><h3 class="font-black">Pet talks</h3><div class="mt-2 grid gap-2">${petTalks.map(t=>`<div class="text-[12px] bg-[#0A2342]/10 border border-[#0A2342]/20 rounded-full px-3 py-1.5 font-bold">😼 "${t}"</div>`).join('')}</div></div>
     </div>
   </main>`;
 }
@@ -252,326 +405,333 @@ function viewGuide(): string {
 function viewShare(): string {
   return `
   <main class="max-w-[760px] mx-auto px-5 py-6 space-y-5">
-    <h2 class="font-black text-[28px] uppercase">Share 🎨</h2>
-    <div class="card p-3">
-      <canvas id="victory-canvas" class="w-full rounded-[16px] border-2 border-[#111110] shadow-[4px_4px_0_#111110]"></canvas>
-      <div class="mt-4 flex gap-2 flex-wrap">
-        <button id="btn-gen" class="btn btn-primary text-[12px]">✨ Re-forge card</button>
-        <button id="btn-share" class="btn btn-ghost text-[12px]">📤 Share</button>
-        <button id="btn-dl" class="btn btn-ghost text-[12px]">⬇️ Save PNG</button>
-        <button id="btn-copy" class="btn btn-ghost text-[12px]">📋 Copy text</button>
-      </div>
-      <p class="mt-3 text-[12px] text-[#6B7280]">Seal + share parchment — flex ${state.streak} days, hoard safe.</p>
-    </div>
-
     <div class="card p-5">
-      <h3 class="font-black uppercase text-[13px]">Why Fana 60.264N?</h3>
-      <p class="text-[13px] leading-[1.6] mt-2">Bergen ancestral farm pin, lineage story. Tiny farm cat now guards digital hoard. Your passwords are silver. Raiders are phishers. Pet? Security with purrs. 🐾</p>
-      <div class="mt-3 flex gap-2 flex-wrap"><span class="badge bg-[#0A2342] text-white">who-e.com</span><span class="badge bg-[#F0E442] text-black">60.264N,5.33E</span><span class="badge bg-[#009E73] text-white">No tracking</span></div>
+      <h2 class="font-black uppercase text-[18px]">🎨 Share — Victory Card 1080x1350 parchment</h2>
+      <p class="text-[13px] opacity-80 mt-1">Canvas generated locally — no upload. Shows honor, creds, winters, rituals — real WebAuthn per Yubico. Share to make friends secure too.</p>
+      <div class="mt-4 grid place-items-center">
+        <canvas id="victory-canvas" width="1080" height="1350" class="w-full max-w-[420px] rounded-[16px] border-[2.2px] border-ink shadow-[4px_6px_0_#111110]"></canvas>
+      </div>
+      <div class="mt-4 flex gap-2 flex-wrap">
+        <button id="btn-share-web" class="btn btn-primary !min-h-[44px]">📤 SHARE (Web Share API)</button>
+        <button id="btn-download-card" class="btn btn-ghost !min-h-[44px]">💾 DOWNLOAD PNG</button>
+        <button id="btn-copy-link" class="btn btn-ghost !min-h-[44px]">🔗 COPY WHO-E.COM LINK</button>
+      </div>
+      <div id="share-status" class="mt-2 text-[12px] font-bold"></div>
+    </div>
+    <div class="card p-4">
+      <div class="text-[11px] font-black tracking-widest">STATS</div>
+      <div class="mt-2 text-[13px] space-y-1">
+        <div>Level ${state.level} • XP ${state.xp} • Honor ${state.honor} ᛟ • Treats ${state.treats} 🐟</div>
+        <div>Streak ${state.streak} winters • Risk ${Math.round(state.risk)}% • Mess ${Math.round(state.mess)}% • Health ${Math.round(state.health)}%</div>
+        <div>Vault creds ${vault.length} • Accounts done ${accounts.filter(a=>a.done).length}/${accounts.length} • Paw high ${state.pawScore}</div>
+        <div>rpId ${info?.rpId||location.hostname} • who-e.com primary og:url • Solo project disclaimer below</div>
+      </div>
     </div>
   </main>`;
 }
 
-function render(){
-  const app = document.getElementById('app')!;
-  let inner = header();
-  if (tab==='home') inner+= viewHome();
-  if (tab==='vault') inner+= viewVault();
-  if (tab==='guide') inner+= viewGuide();
-  if (tab==='share') inner+= viewShare();
-  inner+= `
-  <nav class="bottom-nav safe-bottom">
-    <button data-tab="home" class="${tab==='home'?'active':''}"><span class="text-[18px]">🏠</span><span>Home</span></button>
-    <button data-tab="vault" class="${tab==='vault'?'active':''}"><span class="text-[18px]">ᛟ</span><span>Vault</span></button>
-    <button data-tab="guide" class="${tab==='guide'?'active':''}"><span class="text-[18px]">📜</span><span>Guide</span></button>
-    <button data-tab="share" class="${tab==='share'?'active':''}"><span class="text-[18px]">🎨</span><span>Share</span></button>
+function bottomNavHTML(): string {
+  const items: {id:typeof tab, label:string, icon:string}[] = [
+    {id:'home', label:'Home', icon:'🏠'},
+    {id:'vault', label:'Vault', icon:'🛡️'},
+    {id:'guide', label:'Guide', icon:'📚'},
+    {id:'share', label:'Share', icon:'🎨'},
+  ];
+  return `<nav class="bottom-nav" aria-label="tabs">
+    ${items.map(it=>`<button data-tab="${it.id}" class="${tab===it.id?'active':''}"><span class="text-[18px]">${it.icon}</span><span>${it.label}</span></button>`).join('')}
   </nav>`;
-  app.innerHTML = inner;
-  bind();
 }
 
-function bind(){
-  document.querySelectorAll('[data-tab]').forEach(b=> b.addEventListener('click', e=>{
-    const t = (e.currentTarget as HTMLElement).dataset.tab as any; tab=t; petSound('forge'); render();
-  }));
-  document.getElementById('pet-tap')?.addEventListener('click', ()=>{
-    fireConfetti(14,'coins'); petSound('boop'); addTreats(state,1); saveState(state);
-    const k = document.querySelector('.pet-svg'); if(k) pawSwatAnim(k as HTMLElement);
-    dialogIdx++; render();
-  });
-  document.getElementById('btn-dialog')?.addEventListener('click', ()=>{ dialogIdx++; petSound('meow'); render(); });
-  document.getElementById('btn-horn')?.addEventListener('click', ()=>{ petSound('alarm'); fireConfetti(12,'confetti'); });
-
-  // tama device buttons
-  document.getElementById('tama-feed')?.addEventListener('click', ()=>{
-    if (!state.completed.includes(3)){
-      const el = document.getElementById('actions-3'); if(el){ el.scrollIntoView({behavior:'smooth'}); petSound('meow'); }
-      alert('Pet says: "Need real seal first! Do Seal ritual — real create(). Then fish!" 🐟');
-    } else {
-      addTreats(state,1); fireTreats(4); petSound('purr'); saveState(state); render();
-    }
-  });
-  document.getElementById('tama-play')?.addEventListener('click', ()=>{
-    if (!getStored()){
-      alert('No credential yet — seal first, then play battle!');
-      return;
-    }
-    tab='guide'; render(); setTimeout(()=>document.getElementById('btn-paw-start')?.click(), 200);
-  });
-  document.getElementById('tama-care')?.addEventListener('click', ()=>{
-    if (state.mess>0){
-      state.mess = Math.max(0, state.mess-25); addTreats(state,1); fireTreats(3); petSound('boop'); saveState(state); render();
-    } else {
-      petSound('purr'); alert('Pet clean, purring — risk '+Math.round(state.risk)+'% 😸');
-    }
-  });
-
-  if (tab==='home') bindHome();
-  if (tab==='vault') bindVault();
-  if (tab==='guide') bindGuide();
-  if (tab==='share') bindShare();
+function footerHTML(): string {
+  return `<footer class="max-w-[760px] mx-auto px-5 py-4 text-[11px] font-bold opacity-70 text-center">Solo personal project, no connection to Yubico/employer, built public/free-tier only • Yubico docs: developers.yubico.com • PIN docs: support.yubico.com • who-e.com • MIT • ${new Date().getFullYear()}</footer>`;
 }
 
-function bindHome(){
-  const sup = isWebAuthnSupported();
-  const a1 = document.getElementById('actions-1')!;
-  if (a1) a1.innerHTML = `
-    <div class="w-full space-y-2">
-      <div class="text-[13px] p-3 rounded-xl border-2 border-[#111110] ${sup.supported? 'bg-[#009E73]/10':'bg-[#D55E00]/10'}">${sup.supported? '✅ '+sup.details : '❌ '+sup.details} </div>
-      <div id="det1" class="text-[12px] text-[#6B7280]">Scanning...</div>
-      <div class="flex gap-2 flex-wrap">
-        <button id="btn-check" class="btn btn-ghost text-[11px]">🔍 Re-scan</button>
-        <button id="btn-test-usb" class="btn btn-primary text-[11px]">🐾 Tap gold disc (USB/NFC)</button>
-      </div>
-      ${state.completed.includes(1)? '' : `<button id="btn-done-1" class="btn btn-primary mt-2 w-full">Pet yawned — +100 XP 🐟</button>`}
-    </div>`;
-  detectPlatformAuthenticator().then(p=> {
-    const c = document.getElementById('det1'); if(c) c.innerHTML = `Platform auth: ${p? 'yes (but we want cross-platform YubiKey)':'napping, good'} •`;
-    detectConditionalMediation().then(cm=> { if(c) c.innerHTML += ` Conditional: ${cm?'yes':'no'} • ready? ${sup.supported?'yes 🐾':'need HTTPS'}`; });
-  });
-  document.getElementById('btn-check')?.addEventListener('click', ()=>{ petSound('meow'); location.reload(); });
-  document.getElementById('btn-test-usb')?.addEventListener('click', async ()=>{
-    const btn = document.getElementById('btn-test-usb') as HTMLButtonElement; btn.textContent='⏳ Pet stretching… touch gold disc!'; btn.disabled=true; petSound('boop');
-    try {
-      const challenge = new Uint8Array(16); crypto.getRandomValues(challenge);
-      const opts: any = { challenge, rp:{name:'YubiPet Probe'}, user:{id:challenge, name:'probe', displayName:'probe'}, pubKeyCredParams:[{type:'public-key', alg:-7}], timeout:15000, attestation:'none', authenticatorSelection:{ authenticatorAttachment:'cross-platform', userVerification:'discouraged'} };
-      await (navigator.credentials.create as any)({publicKey:opts}).catch(()=>{});
-    } finally { btn.textContent='✅ Blink? Works!'; petSound('meow'); }
-  });
-  document.getElementById('btn-done-1')?.addEventListener('click', ()=>{ addXP(state,100); completeLevel(state,1); fireConfetti(18,'coins'); fireTreats(6); petSound('purr'); render(); });
+function render() {
+  const app = document.getElementById('app')!;
+  let main = '';
+  if (tab==='home') main = viewHome();
+  else if (tab==='vault') main = viewVault();
+  else if (tab==='guide') main = viewGuide();
+  else main = viewShare();
 
-  const a2 = document.getElementById('actions-2')!;
-  if (a2) a2.innerHTML = `
-    <div class="w-full space-y-3">
-      <div class="text-[13px] p-3 rounded-xl bg-[#56B4E9]/10 border-2 border-[#111110]"><b>🔐 PIN Shop:</b> PIN never leaves YubiKey. Set via Yubico Authenticator. <code>userVerification=preferred</code> — OS asks if set.</div>
-      <div class="flex gap-2"><input id="pin-input" type="password" inputmode="numeric" placeholder="Practice 6-8 digit (local only)" class="flex-1 p-3 rounded-xl border-2 border-[#111110] text-[16px] bg-[#FFFEF7]"/><button id="btn-pin-check" class="btn btn-ghost text-[11px]">ᛝ Check</button></div>
-      <div id="pin-result" class="text-[12px]"></div>
-      ${state.completed.includes(2)? '' : `<button id="btn-done-2" class="btn btn-primary w-full">Claw forged +150 XP 😼</button>`}
-    </div>`;
-  document.getElementById('btn-pin-check')?.addEventListener('click', ()=>{
-    const inp = (document.getElementById('pin-input') as HTMLInputElement).value;
-    const r = document.getElementById('pin-result')!;
-    if (inp.length<4) { r.innerHTML='<span class="text-[#D55E00] font-bold">❌ Too short — pet judges 😾</span>'; petSound('meow'); }
-    else { r.innerHTML='<span class="text-[#009E73] font-bold">✅ Sharp claw! Purr ✨</span>'; petSound('purr'); fireTreats(3); }
-  });
-  document.getElementById('btn-done-2')?.addEventListener('click', ()=>{ addXP(state,150); completeLevel(state,2); fireConfetti(22,'coins'); fireTreats(4); petSound('purr'); render(); });
+  app.innerHTML = `${headerHTML()}${main}${bottomNavHTML()}${footerHTML()}`;
+  bindEvents();
+  if (tab==='share') drawVictory();
+  if (tab==='home') bindHomeExtras();
+}
 
-  const a3 = document.getElementById('actions-3')!;
-  if (a3) {
-    const cred = getStored();
-    a3.innerHTML = `
-    <div class="w-full space-y-3">
-      <div class="text-[11px] font-mono p-3 rounded-xl bg-[#111110] text-[#F0E442] overflow-x-auto border-2 border-[#111110]">navigator.credentials.create({
-  challenge: random(32),
-  rp: { name: 'YubiPet — Fana 60.264N', id: location.hostname },
-  user: { id: rand16(), name: 'human' },
-  authenticatorSelection: { authenticatorAttachment: 'cross-platform', userVerification: 'preferred' }
-}) // real seal
-</div>
-      <div id="reg-status" class="text-[13px]">${cred? `<span class="text-[#009E73] font-black">✅ Sealed: ${cred.rawIdB64.slice(0,12)}… in YubiKey house</span>`:'No seal yet — invite pet!'}</div>
-      <button id="btn-reg" class="btn btn-primary w-full text-[14px]">${cred? '🔄 Re-seal':'ᛟ SEAL WITH YUBIKEY — REAL +300 XP'}</button>
-      <p class="text-[11px] text-[#6B7280]">We store only ID in vault. No server. iOS tap back, desktop USB.</p>
-    </div>`;
-    document.getElementById('btn-reg')?.addEventListener('click', async ()=>{
-      const btn = document.getElementById('btn-reg') as HTMLButtonElement; const status = document.getElementById('reg-status')!;
-      btn.textContent='⏳ Heating house… touch gold disc! 🐾'; btn.disabled=true; petSound('boop');
-      status.textContent='Pet packing suitcase… waiting for tap…';
-      const res = await registerCredential(state.username||'yubipet-human');
-      if (res.ok && res.cred){
-        state.credentialCount = state.completed.includes(3)? state.credentialCount : state.credentialCount+1;
-        addXP(state,300); completeLevel(state,3); saveState(state);
-        status.innerHTML=`<span class="text-[#009E73] font-black">✅ Moved in! "Mrow, nice!" Rune ${res.cred.rawIdB64.slice(0,16)}…</span>`;
-        fireConfetti(64,'coins'); fireTreats(12); petSound('victory'); setTimeout(()=>petSound('purr'), 500);
-        render();
-      } else {
-        status.innerHTML=`<span class="text-[#D55E00] font-bold">❌ ${res.error}</span>`;
-        btn.textContent='ᛟ Try again'; btn.disabled=false; petSound('meow');
-      }
+async function ensureProbe() {
+  if (probeDone) return;
+  probeDone=true;
+  try { info = await getPlatformInfo(); } catch { info = null; }
+}
+
+function bindEvents() {
+  document.querySelectorAll('[data-tab]').forEach(b=>{
+    b.addEventListener('click', (e)=>{
+      const t = (e.currentTarget as HTMLElement).getAttribute('data-tab') as typeof tab;
+      if (t) { tab=t; petSound('boop'); render(); }
     });
-  }
+  });
+  el('kitty-tap')?.addEventListener('click', ()=>{
+    talkIndex++; petSound('meow'); fireTreats(6);
+    render();
+  });
+  el('btn-talk')?.addEventListener('click', ()=>{ talkIndex++; petSound('boop'); render(); });
+  el('btn-raid-horn')?.addEventListener('click', ()=>{ raidHorn(); fireConfetti(36,'coins'); petSound('horn'); talkIndex++; render(); });
 
-  const a4 = document.getElementById('actions-4')!;
-  if (a4) a4.innerHTML = `
-    <div class="w-full space-y-3">
-      <div class="p-3 rounded-xl bg-[#111110] text-[#F0E442] border-2 border-[#D55E00] text-[13px]"><b class="text-white">Phisher — "${raiderQuips[0]}"</b><br/>Cloned your password! Fake who-e.co. Pet: "Not my house! rpId mismatch!"</div>
-      <div id="def-status" class="text-[13px]">${getStored()? '⚔️ Pet ready — claws out!':'Need Seal first!'}</div>
-      <button id="btn-battle" class="btn btn-primary w-full">⚔️ BATTLE — REAL get() +300 XP</button>
-      <div class="progress-track"><div id="boss-fill" class="progress-fill" style="width:100%; background:#D55E00"></div></div>
-    </div>`;
-  document.getElementById('btn-battle')?.addEventListener('click', async ()=>{
-    const st = document.getElementById('def-status')!; const fill = document.getElementById('boss-fill')!;
-    if (!getStored()){ st.textContent='Seal first!'; return; }
-    st.textContent='⚔️ "For fish!!!" — swatting… tap disc if blinking! 🐾'; petSound('swat');
-    const res = await authenticateWithCredential();
-    if (res.ok){
-      fill.style.width='0%'; (fill as any).style.background='#009E73';
-      st.innerHTML=`💥 Critical hit! Phisher sunk! +300 XP!`;
-      if (!state.completed.includes(4)){ addXP(state,300); completeLevel(state,4); saveState(state); fireConfetti(80,'coins'); fireTreats(10); petSound('victory'); setTimeout(()=>petSound('purr'), 400);}
-      setTimeout(render,1200);
+  el('btn-feed')?.addEventListener('click', ()=>{
+    if (state.treats<=0) { petSound('meow'); alert('No treats 🐟 — do raids for treats!'); return; }
+    feedPet(state); petSound('boop'); fireTreats(4); addXP(state, 6); render();
+  });
+  el('btn-care')?.addEventListener('click', async ()=>{
+    if (state.ghost) {
+      if (state.lives<=0) { alert('No lives left — reset via Oath?'); return; }
+      const ok = revive(state);
+      if (ok) { petSound('purr'); fireConfetti(42,'confetti'); alert('Ghost → purr! Revived, costs 1 life. '+state.lives+' left.'); addXP(state, 32); }
     } else {
-      st.innerHTML=`❌ Miss: ${res.error} 😾`; addRisk(state,8); petSound('meow');
+      cleanMess(state); petSound('purr'); fireTreats(5); addXP(state, 12);
     }
+    render();
+  });
+  el('btn-play')?.addEventListener('click', async ()=>{
+    if (vault.length) { await doBattle(); } else { startSwatMini(); }
   });
 
-  const a5 = document.getElementById('actions-5')!;
-  if (a5) {
+  el('raid1-probe')?.addEventListener('click', async ()=>{
+    info = await getPlatformInfo(); probeDone=true; petSound('boop'); render();
+  });
+  el('raid1-complete')?.addEventListener('click', ()=>{
+    if (!state.completed.includes(1)) { completeLevel(state,1); addXP(state,28); petSound('victory'); fireConfetti(28,'confetti'); talkIndex++; }
+    render();
+  });
+  const nickInput = el('pet-nickname') as HTMLInputElement | null;
+  nickInput?.addEventListener('input', (e)=>{ nickname = (e.target as HTMLInputElement).value; });
+  el('raid3-seal')?.addEventListener('click', async ()=>{ await doSeal(); });
+  el('raid4-battle')?.addEventListener('click', async ()=>{ await doBattle(); });
+  el('raid4-mini')?.addEventListener('click', ()=>{ startSwatMini(); });
+  el('raid5-oath')?.addEventListener('click', ()=>{
     const doneCount = accounts.filter(a=>a.done).length;
-    a5.innerHTML = `
-    <div class="w-full space-y-3 text-[13px] leading-[1.6]">
-      <div class="p-3 rounded-xl bg-[#F0E442]/20 border-2 border-[#111110] font-bold">📜 Oath — 9 lives = 2 keys + paper codes</div>
-      <div class="space-y-2">${accounts.map(a=>`<div class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-acc5="${a.id}" ${a.done?'checked':''} /><span class="font-bold">${a.label}</span><a href="${a.url}" target="_blank" class="underline text-[#0072B2]">${a.url? 'open':''}</a><span class="text-[#6B7280]">${a.hint}</span></div>`).join('')}</div>
-      <div class="p-3 rounded-xl bg-[#0A2342] text-white border-2 border-[#111110] text-[13px]">Pet says: "Good human. Fish time. And host at who-e.com so yard nice." 🐟</div>
-      <div class="text-[12px] font-bold">${doneCount}/${accounts.length} done</div>
-      ${state.completed.includes(5)? '<p class="text-[#009E73] font-black">✅ Oath sworn — purring! 9 lives!</p>' : `<button id="btn-done-5" class="btn btn-primary w-full">📜 Swear Oath +250 XP & crown</button>`}
-      <button id="btn-print" class="btn btn-ghost text-[11px]">🖨️ Print Oath</button>
-    </div>`;
-    document.querySelectorAll('[data-acc5]').forEach(ch=>{
-      ch.addEventListener('change', e=>{
-        const id = (e.target as HTMLElement).getAttribute('data-acc5')!;
-        const acc = accounts.find(x=>x.id===id); if(acc){ acc.done=(e.target as HTMLInputElement).checked; saveAccounts(accounts); render(); }
+    if (doneCount<3) { if(!confirm(`Only ${doneCount} accounts ticked — oath wants 3+ for 9 lives. Continue anyway?`)) return; }
+    if (!state.completed.includes(5)) { completeLevel(state,5); addXP(state,88); petSound('victory'); fireConfetti(66,'coins'); }
+    state.lives=9; state.ghost=false; saveState(state); const st = el('oath-status'); if(st) st.textContent='Oath sworn! 9 lives granted 👑 — '+doneCount+' accounts linked';
+    render();
+  });
+
+  document.querySelectorAll('.test-cred').forEach(b=>{
+    b.addEventListener('click', async (e)=>{
+      const id = (e.currentTarget as HTMLElement).getAttribute('data-test')!;
+      await doBattle(id);
+    });
+  });
+  document.querySelectorAll('.del-cred').forEach(b=>{
+    b.addEventListener('click', (e)=>{
+      const id = (e.currentTarget as HTMLElement).getAttribute('data-del')!;
+      if (!confirm(`Remove ${shortId(id)} from local vault? Private key stays on YubiKey, but you won't track it here.`)) return;
+      vault = vault.filter(c=>c.rawIdB64!==id);
+      saveVault(vault);
+      state.credentialCount = vault.length;
+      saveState(state);
+      petSound('swat'); render();
+    });
+  });
+  el('btn-export-vault')?.addEventListener('click', ()=>{
+    const data = exportJSON(state);
+    const blob = new Blob([data], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href=url; a.download=`yubipet-backup-${new Date().toISOString().slice(0,10)}.json`; a.click(); URL.revokeObjectURL(url);
+    petSound('boop');
+  });
+  const importFile = el('import-file') as HTMLInputElement | null;
+  el('btn-import-vault')?.addEventListener('click', ()=>{ importFile?.click(); });
+  importFile?.addEventListener('change', async (e)=>{
+    const file = (e.target as HTMLInputElement).files?.[0]; if(!file) return;
+    const text = await file.text();
+    const ok = importJSON(text);
+    if (ok) {
+      vault = getVault(); accounts = loadAccounts(); state = loadState();
+      petSound('victory'); fireConfetti(36,'confetti'); alert('Import OK — vault + accounts + state restored!');
+      render();
+    } else alert('Import failed — invalid JSON');
+  });
+  el('btn-clear-vault')?.addEventListener('click', ()=>{
+    if (!confirm('Clear local vault yubipet_vault_v1? YubiKey itself keeps keys, but you lose tracking here. Backup first!')) return;
+    clearVault(); vault=[]; state.credentialCount=0; saveState(state); petSound('alarm'); render();
+  });
+  document.querySelectorAll('[data-acc]').forEach(cb=>{
+    cb.addEventListener('change', (e)=>{
+      const id = (e.currentTarget as HTMLElement).getAttribute('data-acc')!;
+      const checked = (e.currentTarget as HTMLInputElement).checked;
+      accounts = accounts.map(a=> a.id===id?{...a,done:checked}:a);
+      saveAccounts(accounts);
+      if (checked) { addXP(state,14); petSound('boop'); fireTreats(2); }
+      saveState(state);
+    });
+  });
+
+  el('btn-share-web')?.addEventListener('click', async ()=>{
+    const canvas = el('victory-canvas') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    try {
+      const blob: Blob | null = await new Promise(res=> canvas.toBlob(b=>res(b),'image/png'));
+      if (!blob) throw new Error('no blob');
+      const file = new File([blob], 'yubipet-victory.png', {type:'image/png'});
+      // @ts-ignore
+      if (navigator.canShare && navigator.canShare({files:[file]})) {
+        // @ts-ignore
+        await navigator.share({title:'YubiPet — Keep Your Security Pet Alive', text:`I kept YubiPet alive ${state.streak} winters — ${state.honor} honor @ who-e.com`, files:[file]});
+        petSound('victory'); const st=el('share-status'); if(st) st.textContent='Shared! 🎉';
+      } else if (navigator.share) {
+        await navigator.share({title:'YubiPet', text:`I kept YubiPet alive ${state.streak} winters — ${state.honor} honor @ who-e.com`, url:'https://who-e.com'});
+        const st=el('share-status'); if(st) st.textContent='Shared link!';
+      } else throw new Error('share not supported');
+    } catch {
+      const st=el('share-status'); if(st) st.textContent='Web Share not supported — download PNG instead';
+    }
+  });
+  el('btn-download-card')?.addEventListener('click', ()=>{
+    const canvas = el('victory-canvas') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    const url = canvas.toDataURL('image/png');
+    const a=document.createElement('a'); a.href=url; a.download=`yubipet-${state.level}-${state.streak}w.png`; a.click();
+    petSound('boop'); const st=el('share-status'); if(st) st.textContent='Downloaded 1080x1350 parchment ✅';
+  });
+  el('btn-copy-link')?.addEventListener('click', async ()=>{
+    try { await navigator.clipboard.writeText('https://who-e.com'); const st=el('share-status'); if(st) st.textContent='Copied who-e.com 🔗'; petSound('boop'); } catch { const st=el('share-status'); if(st) st.textContent='Copy failed — https://who-e.com'; }
+  });
+}
+
+function bindHomeExtras() {
+  const oathRoot = el('oath-accounts');
+  if (oathRoot) {
+    oathRoot.innerHTML = accounts.map(a=>`
+      <label class="flex items-center gap-2 p-2 rounded-[10px] border-[1.4px] border-ink ${a.done?'bg-[#009E73]/15':''} text-[12px]">
+        <input type="checkbox" ${a.done?'checked':''} data-acc="${a.id}" class="w-[16px] h-[16px]"><span>${a.icon}</span><span class="font-black uppercase">${a.label}</span><span class="opacity-70">${a.hint}</span>
+        ${a.url?`<a href="${a.url}" target="_blank" class="ml-auto btn btn-ghost !min-h-[28px] !px-2 !py-0 text-[10px]">OPEN ↗</a>`:''}
+      </label>
+    `).join('');
+    oathRoot.querySelectorAll('[data-acc]').forEach(cb=>{
+      cb.addEventListener('change', (e)=>{
+        const id=(e.currentTarget as HTMLElement).getAttribute('data-acc')!;
+        const checked=(e.currentTarget as HTMLInputElement).checked;
+        accounts = accounts.map(x=> x.id===id?{...x,done:checked}:x);
+        saveAccounts(accounts);
+        if(checked){ addXP(state,14); petSound('boop'); }
+        saveState(state);
       });
     });
-    document.getElementById('btn-print')?.addEventListener('click', ()=>{
-      const w = window.open('','_blank'); if(!w) return;
-      w.document.write(`<html><head><title>YubiPet Oath</title><style>body{font-family:serif; padding:32px; background:#FFFEF7; line-height:1.6} .box{border:3px solid #111110; padding:24px; border-radius:16px; box-shadow:6px 6px 0 #111110}</style></head><body><h1>🐾 YubiPet Oath — who-e.com</h1><div class="box"><p><b>Rune:</b> ${getStored()?.rawIdB64||'none yet'}</p><p><b>Human:</b> ${state.username}</p><p><b>Honor:</b> ${state.xp} Lv${state.level} • ${state.honor} ᛟ • ${state.treats} 🐟</p><p>${accounts.map(a=>`[ ] ${a.label} — ${a.hint}`).join('<br/>')}</p><p style="margin-top:12px"><em>Write 10 recovery codes below:</em><br/>1. _________<br/>2. _________<br/>3. _________<br/>4. _________<br/>5. _________<br/>6. _________<br/>7. _________<br/>8. _________<br/>9. _________<br/>10. _________<br/></p></div><p style="font-size:12px;color:#6B7280">who-e.com — Solo personal project — no tracking</p></body></html>`); w.document.close(); w.print();
-    });
-    document.getElementById('btn-done-5')?.addEventListener('click', ()=>{ addXP(state,250); completeLevel(state,5); setHat(state,'crown'); fireConfetti(100,'coins'); fireTreats(20); petSound('victory'); setTimeout(()=>petSound('purr'),600); render(); tab='share'; render(); });
   }
 }
 
-function bindVault(){
-  document.getElementById('btn-clear')?.addEventListener('click', ()=>{
-    if (confirm('Evict pet? Risk +15%')){ clearStored(); state.credentialCount=Math.max(0,state.credentialCount-1); addRisk(state,15); state.petMood='sleepy'; saveState(state); petSound('meow'); render(); }
-  });
-  document.getElementById('btn-test')?.addEventListener('click', async ()=>{
-    petSound('boop');
-    const res = await authenticateWithCredential();
-    if (res.ok){ petSound('purr'); fireConfetti(24,'coins'); fireTreats(5); alert('🐾✅ Boop success! Purr. Safe!'); saveState(state); render(); } else { alert('❌ '+res.error); }
-  });
-  document.getElementById('btn-treat')?.addEventListener('click', ()=>{ addTreats(state,3); fireTreats(8); petSound('purr'); saveState(state); render(); });
-  document.getElementById('btn-export')?.addEventListener('click', ()=>{
-    const area = document.getElementById('export-area') as HTMLTextAreaElement; area.classList.remove('hidden'); area.value = exportJSON(state);
-  });
-  document.getElementById('file-import')?.addEventListener('change', async (e)=>{
-    const input = e.target as HTMLInputElement; const file = input.files?.[0]; if (!file) return;
-    const text = await file.text(); if (importJSON(text)){ state = loadState(); accounts = loadAccounts(); alert('✅ Saga imported'); location.reload(); } else alert('❌ Invalid JSON');
-  });
-  document.querySelectorAll('.hat-btn').forEach(b=> b.addEventListener('click', e=>{
-    const hat = (e.currentTarget as HTMLElement).dataset.hat as Hat;
-    if (state.hatsUnlocked.includes(hat) || hat==='none'){ setHat(state, hat); petSound('meow'); render(); }
-    else alert(`🔒 Locked: ${HATS.find(h=>h.id===hat)?.name} — Lv${HATS.find(h=>h.id===hat)?.unlockedAt}`);
-  }));
-  document.querySelectorAll('[data-acc]').forEach(ch=>{
-    ch.addEventListener('change', e=>{
-      const id = (e.target as HTMLElement).getAttribute('data-acc')!;
-      const acc = accounts.find(x=>x.id===id); if(acc){ acc.done=(e.target as HTMLInputElement).checked; saveAccounts(accounts); render(); }
-    });
-  });
-}
-
-function bindGuide(){
-  let score=0, timeLeft=12, active=false, timer:any, moleTimer:any;
-  const scoreEl = ()=>document.getElementById('paw-score');
-  function setMole(){
-    document.querySelectorAll('.hole-mole').forEach(m=>m.classList.add('hidden'));
-    const idx = Math.floor(Math.random()*9);
-    const hole = document.querySelector(`[data-hole="${idx}"] .hole-mole`) as HTMLElement;
-    if (hole){ hole.classList.remove('hidden'); hole.textContent = Math.random()>0.2?'🏴‍☠️':'🐭'; }
-  }
-  function updateScore(){
-    if (scoreEl()) scoreEl()!.textContent = `${score} swats • ${timeLeft}s • Best ${state.pawScore} 🏆`;
-  }
-  function end(){
-    active=false; clearInterval(timer); clearInterval(moleTimer); document.querySelectorAll('.hole-mole').forEach(m=>m.classList.add('hidden'));
-    if (score>state.pawScore){ state.pawScore=score; saveState(state); }
-    const treats = Math.floor(score/3); if (treats>0) addTreats(state,treats);
-    if (score>=15){ fireConfetti(40,'coins'); fireTreats(10); petSound('victory'); } else { petSound('meow'); }
+async function doSeal() {
+  const statusEl = el('seal-status');
+  const nick = (el('pet-nickname') as HTMLInputElement)?.value || nickname || 'My YubiKey';
+  nickname = nick;
+  const rkChk = el('rk-required') as HTMLInputElement | null;
+  const residentReq = rkChk?.checked ? 'required' : 'discouraged' as const;
+  if (statusEl) statusEl.textContent = 'Waiting for YubiKey touch… 🔔 boop gold disc!';
+  petSound('boop');
+  try {
+    const res = await registerCredential(nick, { residentKey: residentReq, userVerification: residentReq==='required'?'required':'preferred' });
+    if (!res.ok) {
+      if (statusEl) statusEl.textContent = '❌ '+(res.error||'Failed');
+      petSound('alarm'); return;
+    }
+    vault = getVault();
+    state.credentialCount = vault.length;
+    if (!state.completed.includes(3)) { completeLevel(state,3); }
+    addXP(state, 72);
+    if (residentReq==='required') addXP(state, 24);
+    petSound('forge'); fireConfetti(48,'coins'); addTreats(state,3);
+    if (statusEl) statusEl.textContent = `✅ Sealed! ${res.cred?.nickname} ${shortId(res.cred!.rawIdB64)} • ${residentReq} • transports ${res.cred?.transports?.join('+')} — hunger -32`;
+    state.hunger = Math.max(0, state.hunger-32);
+    saveState(state);
     render();
+  } catch (e:any){
+    if (statusEl) statusEl.textContent = '❌ '+(e?.message||String(e));
+    petSound('alarm');
   }
-  document.getElementById('btn-paw-start')?.addEventListener('click', ()=>{
-    if (active) return;
-    active=true; score=0; timeLeft=12; updateScore(); petSound('swat');
-    setMole();
-    timer=setInterval(()=>{ timeLeft--; updateScore(); if (timeLeft<=0) end(); },1000);
-    moleTimer=setInterval(()=>{ if(active) setMole(); }, 680);
-  });
-  document.getElementById('btn-paw-treat')?.addEventListener('click', ()=>{
-    const t = Math.floor(score/3); if (t>0){ addTreats(state,t); fireTreats(t*2); petSound('purr'); alert(`Fish +${t}`); saveState(state); render(); }
-  });
-  document.querySelectorAll('.hole').forEach(h=>{
-    h.addEventListener('click', ()=>{
-      const mole = h.querySelector('.hole-mole') as HTMLElement;
-      if (active && mole && !mole.classList.contains('hidden')){
-        score++; updateScore(); mole.classList.add('hidden'); petSound('swat'); pawSwatAnim(h as HTMLElement); fireConfetti(3,'confetti');
+}
+
+async function doBattle(credId?:string) {
+  const statusEl = el('battle-status');
+  if (statusEl) statusEl.textContent = 'Touch disc to battle… ⚔️';
+  petSound('boop');
+  try {
+    const res = await authenticateWithCredential(credId, { userVerification:'preferred' });
+    if (!res.ok) {
+      if (statusEl) statusEl.textContent = '❌ '+(res.error||'Failed');
+      const lcd = el('tama-lcd'); if(lcd){ lcd.classList.add('shake'); setTimeout(()=>lcd.classList.remove('shake'), 450); }
+      petSound('alarm');
+      return;
+    }
+    vault = getVault();
+    if (!state.completed.includes(4)) completeLevel(state,4);
+    battleWon(state); addXP(state, 48); petSound('victory'); fireConfetti(40,'coins'); fireTreats(6);
+    if (statusEl) statusEl.textContent = `✅ Victory! Defended vs Jarl Phisher — rpId binding held (evil-login.com can't use cred bound to ${res.cred?.rpId}). Happy +18`;
+    render();
+  } catch (e:any){
+    if (statusEl) statusEl.textContent = '❌ '+(e?.message||String(e));
+    petSound('alarm');
+  }
+}
+
+function startSwatMini() {
+  const area = el('swat-area');
+  const grid = el('swat-grid');
+  const scoreEl = el('swat-score');
+  if (!area || !grid) return;
+  area.classList.remove('hidden');
+  grid.innerHTML='';
+  let score=0;
+  let activeIdx=-1;
+  const cells: HTMLElement[] = [];
+  for(let i=0;i<9;i++){
+    const cell=document.createElement('button');
+    cell.className='card !p-0 w-full aspect-square grid place-items-center text-[18px] !shadow-[2px_3px_0_#111110] active:scale-95';
+    cell.textContent='·';
+    cell.addEventListener('click', ()=>{
+      if (i===activeIdx) {
+        score++; if(scoreEl) scoreEl.textContent=String(score); petSound('swat'); fireTreats(1);
+        activeIdx=-1; cell.textContent='·';
       }
     });
-  });
-}
-
-function bindShare(){
-  const canvas = document.getElementById('victory-canvas') as HTMLCanvasElement;
-  const gen = ()=>{
-    const c = generateVictoryCard(state); const ctx = canvas.getContext('2d')!;
-    canvas.width=c.width; canvas.height=c.height; ctx.drawImage(c,0,0);
-  };
-  if (canvas) gen();
-  document.getElementById('btn-gen')?.addEventListener('click', ()=>{ gen(); petSound('forge'); fireConfetti(18,'coins'); fireTreats(4); });
-  document.getElementById('btn-dl')?.addEventListener('click', ()=>{
-    const a = document.createElement('a'); a.download=`yubipet-Lv${state.level}-${Date.now()}.png`; a.href=canvas.toDataURL('image/png'); a.click(); fireConfetti(20,'coins'); fireTreats(6);
-  });
-  document.getElementById('btn-share')?.addEventListener('click', async ()=>{
-    const blob = await new Promise<Blob | null>(res=> canvas.toBlob(res,'image/png'));
-    if (!blob){ alert('Card error'); return; }
-    const file = new File([blob], 'yubipet.png', {type:'image/png'});
-    const text = `🐾 I kept YubiPet alive at who-e.com! Lv${state.level} ${state.xp} XP, ${state.completed.length}/5 rituals, ${state.streak} days. Your YubiKey is a pet. Feed it security! ᛟ`;
-    // @ts-ignore
-    if (navigator.canShare && navigator.canShare({files:[file]})){
-      try { await navigator.share({ title:'YubiPet', text, files:[file] }); petSound('purr'); return; } catch {}
-    }
-    if (navigator.share){
-      try { await navigator.share({ title:'YubiPet', text, url: 'https://who-e.com' }); petSound('victory'); return; } catch {}
-    }
-    await navigator.clipboard.writeText(text+' https://who-e.com');
-    alert('📋 Copied!');
-  });
-  document.getElementById('btn-copy')?.addEventListener('click', async ()=>{
-    const t = `🐾 I kept YubiPet alive at who-e.com! Lv${state.level}, ${state.xp} XP, ${state.completed.length}/5 rituals. Your YubiKey is a pet! https://who-e.com #YubiPet`;
-    await navigator.clipboard.writeText(t); petSound('boop'); alert('Copied!');
-  });
-}
-
-// init render + slow mess decay
-render();
-setInterval(()=>{
-  if (state.completed.length<3 && Math.random()<0.28){
-    addRisk(state,1);
-    addMess(state,0.8);
-    const meter = document.querySelector('.risk-fill') as HTMLElement; if(meter) meter.style.width=state.risk+'%';
+    cells.push(cell);
+    grid.appendChild(cell);
   }
-}, 8000);
-// mess spawns every 8h simulation via timestamp
-setInterval(()=>{
-  const last = state.lastPlayed ? new Date(state.lastPlayed).getTime() : Date.now();
-  const hours = (Date.now()-last)/3600000;
-  if (hours>8 && Math.random()<0.3){ addMess(state, 12); }
-}, 20000);
+  let interval = setInterval(()=>{
+    if(activeIdx!==-1 && cells[activeIdx]) cells[activeIdx].textContent='·';
+    activeIdx = Math.floor(Math.random()*9);
+    cells[activeIdx].textContent='🏴‍☠️';
+    petSound('boop');
+  }, 800);
+  setTimeout(()=>{
+    clearInterval(interval);
+    if(activeIdx!==-1) cells[activeIdx].textContent='·';
+    if (score>state.pawScore) { state.pawScore=score; saveState(state); }
+    addXP(state, score*3); petSound(score>6?'victory':'meow'); alert(`Swat score ${score} — ${score>6?'YubiPet proud! +'+(score*3)+' XP':'Keep practicing!'}`);
+    area.classList.add('hidden');
+    render();
+  }, 12000);
+}
+
+function drawVictory() {
+  const canvas = el('victory-canvas') as HTMLCanvasElement | null;
+  if (!canvas) return;
+  const src = generateVictoryCard(state);
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(src,0,0,canvas.width,canvas.height);
+}
+
+async function init() {
+  vault = getVault();
+  state = loadState();
+  accounts = loadAccounts();
+  info = await getPlatformInfo().catch(()=>null);
+  probeDone=true;
+  render();
+  setInterval(()=>{ state = loadState(); vault=getVault(); render(); }, 60000);
+}
+
+init();
