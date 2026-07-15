@@ -1,4 +1,4 @@
-const CACHE = 'yubipet-v6-connections';
+const CACHE = 'yubipet-v7-tui-friendly-manager';
 const ASSETS = ['/', '/index.html', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(()=>self.skipWaiting()));
