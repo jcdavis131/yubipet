@@ -1,4 +1,4 @@
-const CACHE = 'yubipet-v9-custom-3d-scout-scandi';
+const CACHE = 'yubipet-v10-tui-ascii-full';
 const ASSETS = ['/', '/index.html', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(()=>self.skipWaiting()));
